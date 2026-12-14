@@ -85,6 +85,10 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     def extra_state_attributes(self) -> Dict[str, Any]:
         """Return extra state attributes."""
         return {
+            "cache_status": self.camera_data.get("cache_status", "unavailable"),
+            "cached_stills": self.camera_data.get("cached_stills"),
+            "cache_expected": self.camera_data.get("cache_expected"),
+            "cache_unsupported": self.camera_data.get("cache_unsupported"),
             "tag_lookup": self.camera_data.get("tag_lookup"),
             "vendor_device": self.camera_data.get("vendor_device", {}),
             "vendor_status": self.camera_data.get("vendor_status", {}),

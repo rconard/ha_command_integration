@@ -49,6 +49,8 @@ class TrailCameraDataUpdateCoordinator(DataUpdateCoordinator):
                         cache_media, data, self.cache_dir, self.media_hosts
                     )
                 except OSError:
+                    for camera in data.values():
+                        camera["cache_status"] = "error"
                     _LOGGER.warning("Unable to save camera media to the local media directory")
                 try:
                     await self.hass.async_add_executor_job(

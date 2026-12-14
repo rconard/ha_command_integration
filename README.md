@@ -55,19 +55,23 @@ Each camera has an **Activity** event entity. In the automation editor, select t
 
 The first successful poll establishes a baseline for captures. Later polls process new records in reverse feed order and remember up to 1,200 GUIDs per camera in memory. A changed tag alone does not repeat an event. Polling can miss captures during downtime or if more than 600 arrive between polls. A newly indexed older capture can trigger an event. The event time is when Home Assistant saw the change.
 
-**Last Check-In** and **Last Capture** are timestamp sensors. Timestamps without an offset are interpreted as UTC. Use numeric thresholds for battery, storage, **Captures Last 24 Hours**, **Videos Last 24 Hours** or **Pending Video Downloads**. The last sensor counts tracked orders waiting for local retrieval. It stays unknown if local video tracking has not run.
+**Last Check-In** and **Last Capture** are timestamp sensors. Timestamps without an offset are interpreted as UTC. Use numeric thresholds for battery, storage, **Captures Last 24 Hours**, **Videos Last 24 Hours** or **Pending Video Downloads**. Pending Video Downloads counts tracked orders waiting for local retrieval. It stays unknown if local video tracking has not run.
+
+For power alerts, check **Battery** and **External Battery** separately. Each also has a voltage sensor. **Raw RSSI** preserves the reported number without assuming dBm. **Camera Error Code** reports the vendor’s raw error value.
 
 The full vendor records, direct links and repeated photo lists are available in live camera state. The integration excludes those large attributes from Recorder history. Use the smaller sensor states for longer-term trends.
 
 ## Privacy and account access
 
-Home Assistant stores the camera account email and password in the integration entry. The integration connects to `app.stealthcamcommand.com` and accepts media from that host and `cdn.stealthcamcommand.com`. The still image client uses a separate session without the account token. Downloads reject redirects.
+Home Assistant stores the camera account email and password in the integration entry. The integration connects to `app.stealthcamcommand.com` and accepts media from that host and `cdn.stealthcamcommand.com`. It also accepts signed still images from `s3.us-east-1.amazonaws.com/prod.env.sc/` when the camera ID and capture GUID match. The still image client uses a separate session without the account token. Downloads reject redirects.
 
 Entity attributes can include GPS coordinates, direct media links, camera identifiers, activity, cloud tags and weather measurements. Treat entity history, backups and exports as private. Redact credentials, coordinates, identifiers, media links and personal images before sharing diagnostics.
 
 ## Photos and video previews
 
 During each refresh the integration saves media under `stealthcam_command/<entry ID>/` in the local media directory. The `local_files` attribute lists saved files. The integration prefers an existing HD photo, then the standard image, then a thumbnail. For video previews, it saves matching numbered JPEG frames and displays one still.
+
+No edits to Home Assistant’s allowlist or camera URLs are needed. Local downloads require a writable `local` media directory. On the Trail Cam entity, check `cache_status` (ready, empty, partial, unavailable or error), `cached_stills` and `cache_expected`. A partial cache can fill during later polls. A positive `cache_unsupported` counts records without a usable candidate, for example an unfamiliar preview format. Do not post signed URLs when reporting a problem.
 
 The rolling image cache allows 512 MiB per account and 12 MiB per JPEG or PNG. When space runs low it removes older files outside the current capture set first. If current files fill the budget, new downloads wait. The worker stops starting new transfers after 45 seconds and retries on later polls while the captures remain available. Keep a separate copy of important photos.
 

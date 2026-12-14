@@ -9,7 +9,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfTemperature, UnitOfPressure
+from homeassistant.const import PERCENTAGE, UnitOfElectricPotential, UnitOfTemperature, UnitOfPressure
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -33,6 +33,14 @@ async def async_setup_entry(
         name = data["name"]
 
         entities.append(TrailCameraBatterySensor(coordinator, name, pdi))
+        for key, label, device_class, unit in (
+            ("externalBatteryLevel", "External Battery", SensorDeviceClass.BATTERY, PERCENTAGE),
+            ("batteryVolt", "Battery Voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
+            ("externalBatteryVolt", "External Battery Voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
+            ("rssi", "Raw RSSI", None, None),
+            ("rawErrors", "Camera Error Code", None, None),
+        ):
+            entities.append(StatusSensor(coordinator, name, pdi, key, label, device_class, unit))
         entities.append(TrailCameraSignalSensor(coordinator, name, pdi))
         entities.append(TrailCameraSDFreeSensor(coordinator, name, pdi))
         entities.append(TrailCameraLastCheckinSensor(coordinator, name, pdi))
@@ -103,6 +111,27 @@ def _number(value):
     except (ValueError, TypeError, OverflowError):
         return None
     return number if math.isfinite(number) else None
+
+
+class StatusSensor(TrailCameraBaseEntity, SensorEntity):
+    """Expose individual vendor measurements without guessing RSSI units."""
+
+    def __init__(self, coordinator, camera_name, pdi, key, label, device_class, unit):
+        super().__init__(coordinator, camera_name, pdi)
+        self.key = key
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_{key}"
+        self._attr_name = f"{camera_name} {label}"
+        self._attr_device_class = device_class
+        self._attr_native_unit_of_measurement = unit
+        if unit:
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def native_value(self):
+        value = self.camera_data.get("vendor_status", {}).get(self.key)
+        if self.key == "rawErrors":
+            return value if isinstance(value, (str, int)) else None
+        return _number(value)
 
 
 class CaptureCountSensor(TrailCameraBaseEntity, SensorEntity):

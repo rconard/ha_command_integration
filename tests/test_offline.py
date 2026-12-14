@@ -20,6 +20,67 @@ class CameraTests(unittest.TestCase):
         self.hosts = frozenset({"photos.example.invalid"})
         self.url = "https://photos.example.invalid/photo.jpg"
 
+    def test_signed_vendor_bucket(self):
+        guid = "11111111-2222-3333-4444-555555555555"
+        base = f"https://s3.us-east-1.amazonaws.com/prod.env.sc/42/{guid}"
+        signature = "?X-Amz-Expires=60&X-Amz-Signature=" + "a" * 64
+        url = base + "_1.JPG" + signature
+        record = {"device_id": 42, "guid": guid, "is_video": True, "frame_urls": [url]}
+        self.assertEqual(self.media["select_still"](record), url)
+        self.assertEqual(list(self.media["media_groups"](record)), [[("frame1.jpg", url)]])
+        self.assertEqual(self.media["select_still"]({
+            "id": 42, "latest_image_guid": guid, "latest_is_video": True,
+            "latest_frame_urls": [url]}, latest=True), url)
+        for bad in (url.replace("/42/", "/43/"), url.replace(guid, "a" * 36),
+                    url.replace("prod.env.sc", "other"), url.split("?")[0],
+                    url.replace("_1.JPG", ".mp4"), url.replace("_1.JPG", "_4.JPG")):
+            self.assertIsNone(self.media["select_still"]({**record, "frame_urls": [bad]}))
+        self.http.Session.reset_mock()
+        for bad in (url.replace("prod.env.sc", "other"), url.split("?")[0],
+                    url.replace("amazonaws.com", "amazonaws.com.invalid")):
+            self.assertIsNone(self.media["fetch_photo"](bad, frozenset()))
+        self.http.Session.assert_not_called()
+        session = self.http.Session.return_value.__enter__.return_value
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 200
+        response.headers = {}
+        response.iter_content.return_value = [bytes.fromhex("ffd8ff01ffd9")]
+        self.assertIsNotNone(self.media["fetch_photo"](url, frozenset()))
+        self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
+
+    def test_fresh_install_signed_media_and_rotating_urls(self):
+        session = self.http.Session.return_value.__enter__.return_value
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 200
+        response.headers = {}
+        jpeg = bytes.fromhex("ffd8ff01ffd9")
+        response.iter_content.return_value = [jpeg]
+
+        def poll(signature):
+            cameras = {}
+            for device in (123, 456):
+                guid = f"12345678-1234-1234-1234-{device:012d}"
+                base = f"https://s3.us-east-1.amazonaws.com/prod.env.sc/{device}/{guid}"
+                query = "?X-Amz-Signature=" + signature * 64
+                urls = [base + suffix + ".JPG" + query for suffix in
+                        ([""] if device == 123 else ["_1", "_2", "_3"])]
+                cameras[str(device)] = dict(id=device, latest_image_guid=guid,
+                    latest_frame_urls=urls, latest_image_url=urls[0],
+                    latest_is_video=device == 456, recent_photos=[])
+            self.media["cache_media"](cameras, root, frozenset())
+            self.assertEqual(cameras["123"]["cached_stills"], 1)
+            self.assertEqual(cameras["456"]["cached_stills"], 3)
+            for camera in cameras.values():
+                self.assertEqual(camera["cache_status"], "ready")
+                self.assertEqual(self.media["camera_still"](camera, frozenset(), latest=True), jpeg)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "new" / "entry"
+            poll("a")
+            poll("b")
+            self.assertEqual(session.get.call_count, 4)
+            self.assertEqual(len(list(root.glob("*.jpg"))), 4)
+
     def test_photo_permissions(self):
         self.http.Session.reset_mock()
         for bad in [self.url + ".mp4?name=preview.jpg", "https://photos.example.invalid/download",

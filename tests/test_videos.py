@@ -102,6 +102,11 @@ class MobileOrders(unittest.TestCase):
         self.assertEqual(len(self.poll(0.5)), 1)
         self.client.history_page.assert_called_with(1200, 600)
 
+    def test_cancelled_detail_does_not_announce_a_download(self):
+        self.detail["hqVideoStatus"] = "Cancelled"
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(self.cameras["device"]["saved_videos"], [])
+
     def test_generic_photo_status_needs_matching_video(self):
         self.detail["hqPhotoStatus"] = "Completed"
         self.assertEqual(self.poll(), [])

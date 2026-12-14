@@ -15,6 +15,40 @@ APP_HOST = "app.stealthcamcommand.com"
 MEDIA_HOST = "cdn.stealthcamcommand.com"
 
 
+S3_HOST = "s3.us-east-1.amazonaws.com"
+S3_BUCKET = "/prod.env.sc"
+IMAGE_PATH = re.compile(
+    r"/prod\.env\.sc/([0-9]{1,20})/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
+    r"(?:_[123])?(?:_thumb)?\.(?:jpe?g|png)", re.I
+)
+
+
+def _bucket_path(parts, device=None, guid=None):
+    """Only signed stills inside the vendor bucket, never arbitrary S3 objects."""
+    match = IMAGE_PATH.fullmatch(parts.path)
+    return (
+        parts.scheme == "https" and parts.netloc.lower() == S3_HOST
+        and parts.path.startswith(S3_BUCKET + "/")
+        and match is not None
+        and (device is None or str(device) == match[1])
+        and (guid is None or str(guid).lower() == match[2].lower())
+        and re.search(r"(?:^|&)X-Amz-Signature=[a-fA-F0-9]{64}(?:&|$)", parts.query)
+        is not None
+    )
+
+
+def _matches_capture(url, device, guid):
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parts = urlsplit(url)
+        return parts.hostname != S3_HOST or (
+            device is not None and bool(guid) and _bucket_path(parts, device, guid)
+        )
+    except ValueError:
+        return False
+
+
 def select_still(record: dict, *, latest: bool = False) -> str | None:
     """Never follow a video URL, even if it appears in a photo field."""
     prefix = "latest_" if latest else ""
@@ -22,9 +56,10 @@ def select_still(record: dict, *, latest: bool = False) -> str | None:
     video = record.get(prefix + "video_url")
     hd = record.get(prefix + "hd_image_url")
     image = record.get(prefix + "image_url")
+    device = record.get("id" if latest else "device_id")
+    guid = record.get("latest_image_guid" if latest else "guid")
     if record.get(prefix + "is_video") or video:
         # The viewer renders numbered stills. Never construct or request missing frames.
-        guid = record.get("latest_image_guid" if latest else "guid")
         if not isinstance(guid, str) or not guid:
             return None
         frames = record.get(prefix + "frame_urls") or []
@@ -33,6 +68,11 @@ def select_still(record: dict, *, latest: bool = False) -> str | None:
                 continue
             try:
                 parts = urlsplit(candidate)
+                if parts.hostname == S3_HOST:
+                    if (_matches_capture(candidate, device, guid)
+                            and re.search(r"_[123]\.jpg$", parts.path, re.I)):
+                        return candidate
+                    continue
                 if (
                     parts.scheme == "https"
                     and parts.netloc.lower() == MEDIA_HOST
@@ -43,7 +83,8 @@ def select_still(record: dict, *, latest: bool = False) -> str | None:
             except ValueError:
                 continue
         return None
-    return hd or image or thumbnail
+    standard = record.get(prefix + "standard_url")
+    return next((u for u in (hd, standard, image, thumbnail) if _matches_capture(u, device, guid)), None)
 
 
 def fetch_photo(url: str | None, hosts: frozenset[str]) -> bytes | None:
@@ -60,7 +101,8 @@ def _download(url, hosts, kind):
         parts = urlsplit(url)
         if (
             parts.scheme != "https"
-            or parts.hostname not in hosts | {APP_HOST, MEDIA_HOST}
+            or (not _bucket_path(parts) if parts.hostname == S3_HOST
+                else parts.hostname not in hosts | {APP_HOST, MEDIA_HOST})
             or parts.netloc.lower() not in (parts.hostname, f"{parts.hostname}:443")
             or not parts.path.lower().endswith(extensions)
             or parts.path.lower().lstrip("/").startswith("api/")
@@ -115,7 +157,7 @@ def media_groups(record):
     for label, url in (("hd", record.get("hd_image_url")),
                        ("photo", record.get("standard_url") or record.get("image_url")),
                        ("thumb", record.get("thumb_url"))):
-        if isinstance(url, str) and url and all(url != item[1] for item in alternatives):
+        if url and _matches_capture(url, record.get("device_id"), guid) and all(url != item[1] for item in alternatives):
             extension = "png" if url.partition("?")[0].lower().endswith(".png") else "jpg"
             alternatives.append((f"{label}.{extension}", url))
     if alternatives:
@@ -135,9 +177,11 @@ def cache_media(cameras, root, hosts, *, budget=512 * 1024 * 1024):
     deadline = time.monotonic() + 45
     pending = []
     for device, camera in cameras.items():
+        camera["cache_status"] = "empty"
         records = list(camera.get("recent_photos", []))
         latest = {k.removeprefix("latest_"): v for k, v in camera.items() if k.startswith("latest_")}
         latest["guid"] = latest.get("image_guid")
+        latest["device_id"] = camera.get("id")
         if latest["guid"]:
             match = next((r for r in records if r.get("guid") == latest["guid"]), None)
             if match is None:
@@ -148,10 +192,16 @@ def cache_media(cameras, root, hosts, *, budget=512 * 1024 * 1024):
                         match[field] = value
                 latest = match
             camera["latest_local_files"] = latest.setdefault("local_files", [])
+        camera["cache_expected"] = 0
+        camera["cache_unsupported"] = 0
         for record in records:
             record.setdefault("local_files", []).clear()
             key = hashlib.sha256(f"{device}:{record.get('guid')}".encode()).hexdigest()
-            for group in media_groups(record):
+            groups = list(media_groups(record))
+            if not groups:
+                camera["cache_unsupported"] += 1
+            camera["cache_expected"] += len(groups)
+            for group in groups:
                 pending.append((record, [(key + "-" + label, url) for label, url in group]))
     current = {name for _, group in pending for name, _ in group}
     stale = sorted(files.keys() - current, key=lambda name: files[name].st_mtime, reverse=True)
@@ -184,6 +234,17 @@ def cache_media(cameras, root, hosts, *, budget=512 * 1024 * 1024):
                 used += len(data)
             record["local_files"].append(str(path))
             break
+
+    for camera in cameras.values():
+        saved = set(camera.get("latest_local_files", []))
+        for photo in camera.get("recent_photos", []):
+            saved.update(photo["local_files"])
+        camera["cached_stills"] = len(saved)
+        if camera["cache_unsupported"] or len(saved) < camera["cache_expected"]:
+            camera["cache_status"] = "partial"
+        elif saved:
+            camera["cache_status"] = "ready"
+
 
 def camera_still(record, hosts, *, latest=False):
     """Use a cached JPEG when available. Video files never go to the camera entity."""

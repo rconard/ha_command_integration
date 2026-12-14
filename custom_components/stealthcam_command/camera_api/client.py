@@ -661,6 +661,7 @@ class TrailCameraClient:
             latest_is_hd, latest_hd_url = extract_hd_info(latest_img)
             latest_v_info = extract_video_info(latest_img)
             latest_buck_score = extract_buck_score(latest_img)
+            standard_url = latest_img.get("imageUrl") or next(iter(latest_v_info["frame_urls"]), None)
 
             latest_guid = latest_img.get("imageGuid") or latest_img.get("guid")
             result[pdi] = {
@@ -693,9 +694,9 @@ class TrailCameraClient:
                 "last_sync_unix": status.get("lastSyncDateUnixTime"),
                 "firmware_version": status.get("firmwareVersion", "Unknown"),
                 # Photo, Video & Environmental Telemetry
-                "latest_image_url": latest_hd_url if (latest_is_hd and latest_hd_url and not latest_v_info["is_video"]) else latest_img.get("imageUrl"),
+                "latest_image_url": latest_hd_url if (latest_is_hd and latest_hd_url and not latest_v_info["is_video"]) else standard_url,
                 "latest_thumb_url": next(iter(latest_v_info["thumb_frame_urls"]), None),
-                "latest_standard_url": latest_img.get("imageUrl"),
+                "latest_standard_url": standard_url,
                 "latest_hq_video_status": latest_img.get("hqVideoStatus"),
                 "latest_hq_photo_status": latest_img.get("hqPhotoStatus"),
                 "latest_image_guid": latest_guid,

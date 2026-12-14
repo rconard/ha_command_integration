@@ -181,7 +181,8 @@ def sync_videos(client, cameras, root, state_file, now=None):
         item = queue.pop(key)
         try:
             if _collect(client, device, guid, path, deadline):
-                devices[device]["saved_videos"].append({"guid": guid, "local_file": str(path)})
+                if path.is_file() and not path.is_symlink():
+                    devices[device]["saved_videos"].append({"guid": guid, "local_file": str(path)})
                 continue
         except (OSError, ValueError, requests.RequestException):
             _LOGGER.warning("Video retrieval failed, will retry")
