@@ -21,7 +21,7 @@ class CameraTests(unittest.TestCase):
         self.url = "https://photos.example.invalid/photo.jpg"
 
     def test_marketplace_text_encoding(self):
-        for path in [COMPONENT.parents[1] / "README.md", *COMPONENT.rglob("*.json"),
+        for path in [COMPONENT.parents[1] / "readme.md", *COMPONENT.rglob("*.json"),
                      *COMPONENT.rglob("*.py")]:
             path.read_text(encoding="utf-8")
 
