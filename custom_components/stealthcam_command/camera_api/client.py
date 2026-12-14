@@ -32,6 +32,25 @@ def degrees_to_cardinal(deg: Optional[float]) -> str:
     return dirs[(val % 16)]
 
 
+_PRIVATE_FIELDS = re.compile(
+    r"password|passwd|passcode|passphrase|secret|token|authorization|credential|"
+    r"cookie|apikey|privatekey|sessionid|accesskey|securitycode|^pin$"
+)
+
+
+def vendor_record(value: Any) -> Any:
+    """Keep vendor JSON names and types, excluding credential fields at every level."""
+    if isinstance(value, dict):
+        return {
+            key: vendor_record(item)
+            for key, item in value.items()
+            if not _PRIVATE_FIELDS.search(re.sub("[^a-z0-9]", "", key.lower()))
+        }
+    if isinstance(value, list):
+        return [vendor_record(item) for item in value]
+    return value
+
+
 def _capture_label(text: str) -> str:
     """Preserve generic deer and fawn labels without inferring sex."""
     words = set(re.findall(r"[a-z]+", text.lower()))
@@ -46,7 +65,10 @@ def _capture_label(text: str) -> str:
 def extract_species_tag(c: Dict[str, Any], active_tags: Dict[str, Any]) -> str:
     """Normalize capture tags without claiming independent verification."""
     guid = c.get("imageGuid") or c.get("guid")
+    # Preserve the original single-tag selection for existing dashboard templates.
     raw_tag = active_tags.get(guid)
+    if isinstance(raw_tag, list):
+        raw_tag = raw_tag[-1] if raw_tag else None
     if isinstance(raw_tag, str) and raw_tag.strip():
         return _capture_label(raw_tag) or raw_tag.lower().strip()
 
@@ -104,7 +126,9 @@ def extract_species_tag(c: Dict[str, Any], active_tags: Dict[str, Any]) -> str:
                         or item.get("tag")
                         or item.get("species")
                         or ""
-                    ).lower()
+                    )
+                    if not isinstance(text, str):
+                        continue
                 label = _capture_label(text)
                 if label:
                     return label
@@ -116,18 +140,11 @@ def extract_buck_score(c: Dict[str, Any]) -> Optional[str]:
     """Extract antler points or buck score from capture metadata."""
     if not isinstance(c, dict):
         return None
-    score = (
-        c.get("score")
-        or c.get("buckScore")
-        or c.get("aiScore")
-        or c.get("grossScore")
-        or c.get("netScore")
-        or c.get("scoredValue")
-        or c.get("antlerScore")
-    )
+    # A generic score or point value can describe something unrelated.
+    score = c.get("buckScore") or c.get("antlerScore")
     if score is not None and str(score).strip() not in ("", "0", "None"):
         return str(score).strip()
-    points = c.get("points") or c.get("antlerPoints")
+    points = c.get("antlerPoints")
     if points is not None and str(points).strip() not in ("", "0", "None"):
         return f"{points}-PT"
     return None
@@ -349,10 +366,10 @@ class TrailCameraClient:
             _LOGGER.warning("Older capture metadata unavailable")
             return None
 
-    def fetch_cloud_tags(self) -> Dict[str, str]:
-        """Fetch all species tags from the camera service and map image GUIDs to tag names."""
+    def fetch_cloud_tags(self) -> Dict[str, List[str]]:
+        """Collect every matching cloud tag in service order, keyed by image GUID."""
         self.ensure_auth()
-        tag_map: Dict[str, str] = {}
+        tag_map: Dict[str, List[str]] = {}
         try:
             url = f"{self.base_url}/api/v1/file-manager/tags"
             res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
@@ -378,12 +395,13 @@ class TrailCameraClient:
                 return tag_name, []
 
             with ThreadPoolExecutor(max_workers=8) as executor:
-                results = executor.map(_fetch_single_tag, tags)
+                names = dict.fromkeys(t for t in tags if isinstance(t, str) and t.strip())
+                results = executor.map(_fetch_single_tag, names)
                 for tag_name, images in results:
                     for img in images:
                         guid = img.get("imageGuid") or img.get("guid")
                         if guid:
-                            tag_map[guid] = tag_name
+                            tag_map.setdefault(guid, []).append(tag_name)
         except requests.RequestException:
             _LOGGER.warning("Cloud tags unavailable")
         return tag_map
@@ -591,6 +609,7 @@ class TrailCameraClient:
                     "hq_video_status": c.get("hqVideoStatus"),
                     "standard_url": img_urls[0] if img_urls else c.get("imageUrl"),
                     "hq_photo_status": c.get("hqPhotoStatus", "NotRequested"),
+                    "vendor_tags": cloud_tags.get(guid, []),
                     "tag": tag,
                     "is_buck": is_buck,
                     "is_doe": is_doe,
@@ -621,7 +640,14 @@ class TrailCameraClient:
             latest_v_info = extract_video_info(latest_img)
             latest_buck_score = extract_buck_score(latest_img)
 
+            latest_guid = latest_img.get("imageGuid") or latest_img.get("guid")
             result[pdi] = {
+                "vendor_device": vendor_record(dev),
+                "vendor_status": vendor_record(status),
+                "vendor_capture": vendor_record(latest_img),
+                "vendor_tags": cloud_tags.get(latest_guid, []),
+                # Keep source records out of the repeated photo summaries.
+                "vendor_captures": vendor_record(dev_captures[:36]),
                 "id": dev_id,
                 "name": name,
                 "pdi": pdi,
@@ -648,7 +674,7 @@ class TrailCameraClient:
                 "latest_standard_url": latest_img.get("imageUrl"),
                 "latest_hq_video_status": latest_img.get("hqVideoStatus"),
                 "latest_hq_photo_status": latest_img.get("hqPhotoStatus"),
-                "latest_image_guid": latest_img.get("imageGuid") or latest_img.get("guid"),
+                "latest_image_guid": latest_guid,
                 "latest_buck_score": latest_buck_score,
                 "latest_is_hd": latest_is_hd,
                 "latest_hd_image_url": latest_hd_url,

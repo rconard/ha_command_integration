@@ -153,6 +153,26 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(classify({"isDoeScored": True}, {}), "")
         self.assertEqual(classify({"imageGuid": "a"}, {"a": True}), "")
 
+    def test_multiple_vendor_tags(self):
+        self.client.ensure_auth = MagicMock()
+        session = self.client.session
+        session.get.return_value.status_code = 200
+        session.get.return_value.json.return_value = ["River Otter", "Doe", "Doe", None]
+        session.post.return_value.status_code = 200
+        session.post.return_value.json.return_value = {"images": [{"guid": "a"}]}
+        self.assertEqual(self.client.fetch_cloud_tags(), {"a": ["River Otter", "Doe"]})
+        self.assertEqual(session.post.call_count, 2)
+
+    def test_vendor_data_is_separate_from_estimates(self):
+        record = {"isBuck": False, "isDoe": True, "score": 0.75, "points": 4,
+                  "tags": [{"label": "Example", "confidence": None}]}
+        source = {**record, "api_key": "private", "tags": [
+            {**record["tags"][0], "accessToken": "private", "Password": "private"}
+        ]}
+        self.assertEqual(self.api["vendor_record"](source), record)
+        self.assertIsNone(self.api["extract_buck_score"](record))
+        self.assertEqual(self.api["extract_buck_score"]({"buckScore": 75}), "75")
+
     def test_read_only_poll(self):
         devices = [{"deviceId": i, "name": "Trail", "physicalDeviceIdentifier": str(i),
                     "latitude": 12.34, "longitude": 23.45} for i in (1, 2)]
@@ -163,7 +183,8 @@ class CameraTests(unittest.TestCase):
             response.json.return_value = data
             return response
         session = self.client.session
-        session.get.side_effect = [reply(devices), reply({"cameraStatuses": []}),
+        session.get.side_effect = [reply(devices), reply({"cameraStatuses": [
+                                       {"physicalDeviceIdentifier": "2", "newField": 0}]}),
                                    reply([captures[0]]), reply(["Person"])]
         session.post.side_effect = [reply({"accessToken": "fake"}),
                                     reply({"images": captures}), reply({"images": captures})]
@@ -175,6 +196,14 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(len(data["2"]["recent_photos"]), 36)
         self.assertEqual(data["2"]["recent_photos"][0]["image_url"], self.url)
         self.assertEqual(data["2"]["person_hits_count"], 40)
+        self.assertEqual(data["2"]["vendor_device"], devices[1])
+        self.assertEqual(data["2"]["vendor_status"]["newField"], 0)
+        self.assertEqual(data["2"]["vendor_capture"], captures[0])
+        self.assertEqual(data["2"]["vendor_tags"], ["Person"])
+        self.assertEqual(data["2"]["vendor_captures"], captures[:36])
+        self.assertEqual(data["2"]["recent_photos"][35]["vendor_tags"], ["Person"])
+        self.assertNotIn("vendor_capture", data["2"]["recent_photos"][0])
+        self.assertEqual(data["1"]["vendor_tags"], [])
         for call in session.get.call_args_list + session.post.call_args_list:
             self.assertTrue(call.args[0].startswith("https://app.stealthcamcommand.com/"))
             self.assertFalse(call.kwargs["allow_redirects"])

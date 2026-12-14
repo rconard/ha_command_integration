@@ -74,6 +74,10 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     def extra_state_attributes(self) -> Dict[str, Any]:
         """Return extra state attributes."""
         return {
+            "vendor_device": self.camera_data.get("vendor_device", {}),
+            "vendor_status": self.camera_data.get("vendor_status", {}),
+            "vendor_capture": self.camera_data.get("vendor_capture", {}),
+            "vendor_tags": self.camera_data.get("vendor_tags", []),
             "watched_videos": self.camera_data.get("watched_videos", 0),
             "local_files": self.camera_data.get("latest_local_files", []),
             "image_url": self.camera_data.get("latest_image_url"),
@@ -165,12 +169,15 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
     def extra_state_attributes(self) -> Dict[str, Any]:
         """Return extra state attributes."""
         p = self.photo_data
+        records = self.coordinator.data.get(self.pdi, {}).get("vendor_captures", [])
         guid = p.get("guid")
         tag = p.get("tag", "")
         is_buck = p.get("is_buck", (tag == "buck"))
         is_doe = p.get("is_doe", (tag == "doe"))
         is_person = p.get("is_person", (tag == "person"))
         return {
+            "vendor_capture": records[self.index] if self.index < len(records) else {},
+            "vendor_tags": p.get("vendor_tags", []),
             "local_files": p.get("local_files", []),
             "image_url": p.get("image_url"),
             "thumbnail_url": p.get("thumb_url"),

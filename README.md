@@ -8,11 +8,41 @@ This is Russell Conard’s personal fork of [Tom Goetz’s original integration]
 
 This is an unofficial community project. The camera manufacturer does not sponsor or endorse it.
 
+## Install this fork
+
+1. In HACS (Marketplace), open **Custom repositories**. Add `https://github.com/rconard/ha_command_integration` as an **Integration**.
+2. Download **Trail Camera Monitor** from this fork and restart Home Assistant.
+3. Under **Settings → Devices & services → Add integration**, search for **Trail Camera Monitor** and sign in with your camera account.
+
+This fork shares the upstream integration’s technical domain, `stealthcam_command`. Only install one version at a time.
+
 ## What you can see in Home Assistant
 
 Every five minutes, Home Assistant checks the camera service for updates. You can check battery level, cellular signal, free storage and the last check-in for each camera. You can also view the latest image and browse up to 36 recent captures per camera. Their positions shift as new images arrive, so use the capture GUID to identify the same photo across updates.
 
 Activity summaries show when each camera last recorded something and which time of day had the most captures. They use the newest 600 captures across the account. A busy camera can shorten the history available for other cameras, even within the past 24 hours. Labels come from the camera service and may be inaccurate.
+
+## Use the camera service data
+
+In Home Assistant, open **Developer Tools → States** and find the camera’s **Trail Cam** or **Photo 1** entity. Copy its entity ID for use in templates. The following attributes preserve the service’s field names, capitalization, nested values and data types, apart from credential filtering.
+
+| Attribute | Where to find it | Contents |
+| --- | --- | --- |
+| `vendor_device` | Trail Cam | Camera registration and settings returned by the device list |
+| `vendor_status` | Trail Cam | Most recent status record |
+| `vendor_capture` | Trail Cam and Photo 1–36 | The latest-image record on Trail Cam or the corresponding history record on a photo slot. The two endpoints can supply different fields for the same image. |
+| `vendor_tags` | Trail Cam and Photo 1–36 | All matching tag names found by the separate cloud tag lookup, in service order |
+
+To display the labels on a dashboard, paste this into a Markdown card and substitute your entity ID.
+
+```jinja
+{% set photo = 'camera.garden_photo_1' %}
+{{ (state_attr(photo, 'vendor_tags') or []) | join(', ') or 'No cloud tags found' }}
+```
+
+The tag lookup checks up to 300 images per tag. An empty list can mean the lookup failed or the image fell outside that window. Check `vendor_capture` for labels or flags supplied directly with the image. Fields vary by camera and account.
+
+The existing `tag` attribute selects a single normalized label for compatibility. The integration calculates the category sensors locally. For example, consecutive captures with the same buck or doe label count once in the corresponding sensor. These counts cannot tell you how many individual animals appeared. Use the vendor attributes when you need the source values.
 
 ## Privacy and account access
 
