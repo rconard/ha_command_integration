@@ -36,7 +36,7 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     # Available in live state and templates without copying large records to history.
     _unrecorded_attributes = frozenset({
         "vendor_device", "vendor_status", "vendor_capture", "recent_photos",
-        "buck_photos", "doe_photos", "person_photos", "local_files",
+        "buck_photos", "doe_photos", "person_photos", "local_files", "metadata_file", "preferred_file",
         "image_url", "thumbnail_url", "hd_image_url", "video_url", "frame_urls",
     })
 
@@ -63,7 +63,7 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     @property
     def is_on(self) -> bool:
         """Return True if camera has images."""
-        return bool(select_still(self.camera_data, latest=True))
+        return bool(self.camera_data.get("latest_preferred_file") or select_still(self.camera_data, latest=True))
 
     @property
     def camera_data(self) -> Dict[str, Any]:
@@ -85,6 +85,9 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     def extra_state_attributes(self) -> Dict[str, Any]:
         """Return extra state attributes."""
         return {
+            "archive": self.camera_data.get("archive", {}),
+            "metadata_file": self.camera_data.get("latest_metadata_file"),
+            "preferred_file": self.camera_data.get("latest_preferred_file"),
             "cache_status": self.camera_data.get("cache_status", "unavailable"),
             "cached_stills": self.camera_data.get("cached_stills"),
             "cache_expected": self.camera_data.get("cache_expected"),
@@ -137,7 +140,9 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     def camera_image(
         self, width: Optional[int] = None, height: Optional[int] = None
     ) -> Optional[bytes]:
-        return camera_still(self.camera_data, self.coordinator.media_hosts, latest=True)
+        data = camera_still(self.camera_data, self.coordinator.media_hosts, latest=True)
+        self.content_type = "image/gif" if data and data.startswith(b"GIF8") else "image/jpeg"
+        return data
 
 
 class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
@@ -146,7 +151,7 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
     # Available in live state and templates without copying large records to history.
     _unrecorded_attributes = frozenset({
         "vendor_device", "vendor_status", "vendor_capture", "recent_photos",
-        "buck_photos", "doe_photos", "person_photos", "local_files",
+        "buck_photos", "doe_photos", "person_photos", "local_files", "metadata_file", "preferred_file",
         "image_url", "thumbnail_url", "hd_image_url", "video_url", "frame_urls",
     })
 
@@ -173,7 +178,7 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
     @property
     def is_on(self) -> bool:
         """Return True if photo capture exists."""
-        return bool(select_still(self.photo_data))
+        return bool(self.photo_data.get("preferred_file") or select_still(self.photo_data))
 
     @property
     def photo_data(self) -> Dict[str, Any]:
@@ -205,6 +210,8 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
         return {
             "vendor_capture": records[self.index] if self.index < len(records) else {},
             "vendor_tags": p.get("vendor_tags", []),
+            "metadata_file": p.get("metadata_file"),
+            "preferred_file": p.get("preferred_file"),
             "local_files": p.get("local_files", []),
             "image_url": p.get("image_url"),
             "thumbnail_url": p.get("thumb_url"),
@@ -234,4 +241,6 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
     def camera_image(
         self, width: Optional[int] = None, height: Optional[int] = None
     ) -> Optional[bytes]:
-        return camera_still(self.photo_data, self.coordinator.media_hosts)
+        data = camera_still(self.photo_data, self.coordinator.media_hosts)
+        self.content_type = "image/gif" if data and data.startswith(b"GIF8") else "image/jpeg"
+        return data

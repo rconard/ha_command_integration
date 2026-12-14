@@ -428,6 +428,7 @@ class TrailCameraClient:
         recent_captures = self.get_recent_captures(limit=600)
         self.capture_page = recent_captures
         cloud_tags = self.fetch_cloud_tags()
+        self.cloud_tags = cloud_tags
 
         status_map = {s["physicalDeviceIdentifier"]: s for s in statuses}
         name_counts = Counter(dev.get("name") for dev in devices)

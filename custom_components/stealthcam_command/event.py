@@ -20,7 +20,7 @@ class CameraActivity(CoordinatorEntity, EventEntity):
 
     _attr_event_types = ["photo", "video_preview", "video_saved"]
     _attr_icon = "mdi:camera-wireless"
-    _unrecorded_attributes = frozenset({"local_file"})
+    _unrecorded_attributes = frozenset({"local_file", "metadata_file", "preferred_file"})
 
     def __init__(self, coordinator, pdi, camera):
         super().__init__(coordinator)

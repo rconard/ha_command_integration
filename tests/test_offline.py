@@ -32,7 +32,6 @@ class CameraTests(unittest.TestCase):
         url = base + "_1.JPG" + signature
         record = {"device_id": 42, "guid": guid, "is_video": True, "frame_urls": [url]}
         self.assertEqual(self.media["select_still"](record), url)
-        self.assertEqual(list(self.media["media_groups"](record)), [[("frame1.jpg", url)]])
         self.assertEqual(self.media["select_still"]({
             "id": 42, "latest_image_guid": guid, "latest_is_video": True,
             "latest_frame_urls": [url]}, latest=True), url)
@@ -52,39 +51,6 @@ class CameraTests(unittest.TestCase):
         response.iter_content.return_value = [bytes.fromhex("ffd8ff01ffd9")]
         self.assertIsNotNone(self.media["fetch_photo"](url, frozenset()))
         self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
-
-    def test_fresh_install_signed_media_and_rotating_urls(self):
-        session = self.http.Session.return_value.__enter__.return_value
-        response = session.get.return_value.__enter__.return_value
-        response.status_code = 200
-        response.headers = {}
-        jpeg = bytes.fromhex("ffd8ff01ffd9")
-        response.iter_content.return_value = [jpeg]
-
-        def poll(signature):
-            cameras = {}
-            for device in (123, 456):
-                guid = f"12345678-1234-1234-1234-{device:012d}"
-                base = f"https://s3.us-east-1.amazonaws.com/prod.env.sc/{device}/{guid}"
-                query = "?X-Amz-Signature=" + signature * 64
-                urls = [base + suffix + ".JPG" + query for suffix in
-                        ([""] if device == 123 else ["_1", "_2", "_3"])]
-                cameras[str(device)] = dict(id=device, latest_image_guid=guid,
-                    latest_frame_urls=urls, latest_image_url=urls[0],
-                    latest_is_video=device == 456, recent_photos=[])
-            self.media["cache_media"](cameras, root, frozenset())
-            self.assertEqual(cameras["123"]["cached_stills"], 1)
-            self.assertEqual(cameras["456"]["cached_stills"], 3)
-            for camera in cameras.values():
-                self.assertEqual(camera["cache_status"], "ready")
-                self.assertEqual(self.media["camera_still"](camera, frozenset(), latest=True), jpeg)
-
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder) / "new" / "entry"
-            poll("a")
-            poll("b")
-            self.assertEqual(session.get.call_count, 4)
-            self.assertEqual(len(list(root.glob("*.jpg"))), 4)
 
     def test_photo_permissions(self):
         self.http.Session.reset_mock()
@@ -130,55 +96,6 @@ class CameraTests(unittest.TestCase):
         self.assertIsNotNone(self.media["fetch_photo"](url, frozenset()))
         session.get.assert_called_once()
         self.assertEqual(session.get.call_args.args, (frames[0],))
-
-    def test_preview_cache(self):
-        base = "https://cdn.stealthcamcommand.com/42/sample"
-        frames = [f"{base}_{i}.JPG" for i in range(1, 4)]
-        record = {"guid": "sample", "is_video": True, "frame_urls": frames,
-                  "video_url": base + ".mp4", "hq_photo_status": "NotRequested"}
-        data = {"camera": {"latest_image_guid": "sample", "recent_photos": [record]}}
-        cache = self.media["cache_media"]
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(cache.__globals__, {"_download": MagicMock(return_value=b"example") }):
-            download = cache.__globals__["_download"]
-            cache(data, tmp, self.hosts)
-            self.assertEqual([call.args[0] for call in download.call_args_list], frames)
-            self.assertEqual(len(list(Path(tmp).iterdir())), 3)
-            record["hq_video_status"] = "Pending"
-            cache(data, tmp, self.hosts)
-            self.assertEqual(download.call_count, 3)
-            record["hq_video_status"] = "Completed"
-            cache(data, tmp, self.hosts)
-            # Even completed videos go through the separate readiness gate.
-            self.assertEqual(download.call_count, 3)
-            self.assertFalse(list(Path(tmp).glob("*.mp4")))
-            self.assertEqual(len(record["local_files"]), 3)
-            self.assertEqual(self.media["camera_still"](data["camera"], self.hosts, latest=True), b"example")
-
-    def test_cache_limit(self):
-        cache = self.media["cache_media"]
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(cache.__globals__, {"_download": MagicMock(return_value=b"test")}):
-            other = Path(tmp) / "owner.jpg"
-            other.write_bytes(b"keep")
-            for guid in ("first", "second"):
-                record = {"guid": guid, "image_url": self.url}
-                cache({"a": {"recent_photos": [record]}}, tmp, self.hosts, budget=4)
-            self.assertEqual(len(list(Path(tmp).iterdir())), 2)
-            self.assertEqual(other.read_bytes(), b"keep")
-            self.assertTrue(Path(record["local_files"][0]).exists())
-
-    def test_existing_photo_priority(self):
-        cache = self.media["cache_media"]
-        record = {"guid": "test", "hd_image_url": "hd.jpg", "standard_url": "standard.jpg",
-                  "thumb_url": "thumbnail.png"}
-        data = {"camera": {"recent_photos": [record]}}
-        download = MagicMock(side_effect=[None, b"regular", b"high"])
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(cache.__globals__, {"_download": download}):
-            cache(data, tmp, self.hosts)
-            cache(data, tmp, self.hosts)
-            cache(data, tmp, self.hosts)
-            self.assertEqual([call.args[0] for call in download.call_args_list],
-                             ["hd.jpg", "standard.jpg", "hd.jpg"])
-            self.assertEqual(Path(record["local_files"][-1]).read_bytes(), b"high")
 
     def test_streaming(self):
         session = self.http.Session.return_value.__enter__.return_value

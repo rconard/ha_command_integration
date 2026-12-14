@@ -67,13 +67,30 @@ Home Assistant stores the camera account email and password in the integration e
 
 Entity attributes can include GPS coordinates, direct media links, camera identifiers, activity, cloud tags and weather measurements. Treat entity history, backups and exports as private. Redact credentials, coordinates, identifiers, media links and personal images before sharing diagnostics.
 
-## Photos and video previews
+## Capture archive
 
-During each refresh the integration saves media under `stealthcam_command/<entry ID>/` in the local media directory. The `local_files` attribute lists saved files. The integration prefers an existing HD photo, then the standard image, then a thumbnail. For video previews, it saves matching numbered JPEG frames and displays one still.
+Version 1.7 saves captures permanently under `stealthcam_command/<entry ID>/` in Home Assistant's writable local media directory. It reuses matching files from the old rolling cache and leaves the originals in place. Each camera and capture has a stable identity. A camera rename leaves earlier folders intact.
 
-No edits to Home Assistant’s allowlist or camera URLs are needed. Local downloads require a writable `local` media directory. On the Trail Cam entity, check `cache_status` (ready, empty, partial, unavailable or error), `cached_stills` and `cache_expected`. A partial cache can fill during later polls. A positive `cache_unsupported` counts records without a usable candidate, for example an unfamiliar preview format. Do not post signed URLs when reporting a problem.
+```text
+Garden_42/2026/12/13/16-06-44_<capture GUID>/
+    metadata.json
+    frame_1.jpg
+    frame_2.jpg
+    frame_3.jpg
+    thumbnail_1.png
+    thumbnail_2.png
+    thumbnail_3.png
+    preview.gif
+    video.mp4
+```
 
-The rolling image cache allows 512 MiB per account and 12 MiB per JPEG or PNG. When space runs low it removes older files outside the current capture set first. If current files fill the budget, new downloads wait. The worker stops starting new transfers after 45 seconds and retries on later polls while the captures remain available. Keep a separate copy of important photos.
+Only available files appear. For a three-frame video preview the camera entity prefers **preview.gif**. It loops indefinitely with 1.5 seconds per frame at the original pixel dimensions. GIF uses a limited color palette. The original JPEGs retain their full color and quality. A client that displays only a still can open the saved GIF directly. A single photo stays a photo. Where supplied, the archive saves standard, thumbnail, HD, colorized and enhanced colorized images separately. It never submits a colorization or HD order.
+
+Use `preferred_file` for the preview, `local_files` for all saved media and `metadata_file` for the JSON record. The record separates the history, latest and individual detail responses when available. It includes observed tags, the file inventory and outstanding items. Temporary URL signatures and credential fields are omitted. The camera status at discovery is labeled `observed_status` because it can be much newer than the capture. Treat the entire archive as private.
+
+Home Assistant shows 36 moving slots per camera. The archive also walks older cloud history one page at a time, using the actual number of records returned. After reaching the end it checks older pages again daily. Each refresh starts up to 60 capture jobs within a 35-second work budget. Backfill resumes across restarts. On the Trail Cam entity, `archive` reports indexed captures, pending work, saved images, GIFs, videos, matched detail records and history scan status. An unavailable detail record can remain pending even if all preview files are present.
+
+There is no automatic deletion. Keep backups and monitor disk space. The archive pauses when free space falls below 560 MiB. Still images are limited to 12 MiB each. GIF generation requires three equally sized JPEGs of up to 12 megapixels each and a result of at most 48 MiB. Keep the entry's SQLite index in the configuration directory alongside the archive when moving installations.
 
 ## Videos requested on your phone
 
@@ -83,10 +100,10 @@ The integration checks the newest 600 records and rotates through one additional
 
 Before downloading a video, the integration checks the camera ID, capture GUID, media type and completion status against fresh metadata. If only a generic photo completion status is available, the record must also contain a matching HD MP4 link. Missing or inconsistent metadata can prevent a download.
 
-Completed videos go in the account’s `videos/` subfolder. A saved MP4 prevents repeat downloads. Videos are separate from the rolling image cache and have no automatic retention limit. Each file is limited to 128 MiB. The worker checks for 256 MiB of free space beyond the transfer budget. Removing the integration entry leaves the media and the corresponding `stealthcam_videos_<entry ID>.json` tracking file in the configuration directory.
+Completed videos are saved as `video.mp4` in the capture folder. Backfill also checks older completed orders. A saved MP4 prevents repeat downloads. Each file is limited to 128 MiB. The worker checks for 256 MiB of free space beyond the transfer budget. Removing the integration entry leaves the media and the corresponding `stealthcam_videos_<entry ID>.json` tracking file and `.sqlite3` index in the configuration directory.
 
 ## Development status
 
-This fork is undergoing integration testing. Live verification of pagination, completion fields, video downloads and provider billing is still pending. The offline tests use synthetic data and mock network requests. Run them from the repository root with the following command.
+This fork is undergoing integration testing. Live verification of pagination, completion fields, video downloads and provider billing is still pending. The offline tests use synthetic data and mock network requests. Run them from the repository root with Pillow installed in your Python environment.
 
     python -I -B -m unittest discover -s tests -v

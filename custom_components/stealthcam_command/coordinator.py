@@ -1,10 +1,10 @@
 """DataUpdateCoordinator for Trail Camera Monitor."""
 import datetime
 import logging
+import sqlite3
 from pathlib import Path
 
-from .media import cache_media
-from .videos import sync_videos
+from .archive import sync_archive
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -46,18 +46,12 @@ class TrailCameraDataUpdateCoordinator(DataUpdateCoordinator):
             if self.cache_dir:
                 try:
                     await self.hass.async_add_executor_job(
-                        cache_media, data, self.cache_dir, self.media_hosts
+                        sync_archive, self.client, data, self.cache_dir, self.video_state
                     )
-                except OSError:
+                except (OSError, ValueError, sqlite3.Error, TrailCameraAPIError, TrailCameraAuthError) as err:
                     for camera in data.values():
                         camera["cache_status"] = "error"
-                    _LOGGER.warning("Unable to save camera media to the local media directory")
-                try:
-                    await self.hass.async_add_executor_job(
-                        sync_videos, self.client, data, self.cache_dir, self.video_state
-                    )
-                except (OSError, ValueError, TrailCameraAPIError, TrailCameraAuthError):
-                    _LOGGER.warning("Video tracking failed, will retry on next refresh")
+                    _LOGGER.warning("Archive update failed (%s), retrying next poll", type(err).__name__)
             else:
                 _LOGGER.warning("Local media directory unavailable, skipping camera downloads")
             return data

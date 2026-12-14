@@ -107,6 +107,12 @@ class MobileOrders(unittest.TestCase):
         self.assertEqual(self.poll(), [])
         self.assertEqual(self.cameras["device"]["saved_videos"], [])
 
+    def test_completed_generic_order_bucket_identity(self):
+        self.detail["hqPhotoStatus"] = "Completed"
+        for bucket in ("other", "prod.env.sc"):
+            self.detail["hqImageUrls"] = [f"https://s3.us-east-1.amazonaws.com/{bucket}/42/{GUID}.mp4?example"]
+            self.assertEqual(len(self.poll()), int(bucket == "prod.env.sc"))
+
     def test_generic_photo_status_needs_matching_video(self):
         self.detail["hqPhotoStatus"] = "Completed"
         self.assertEqual(self.poll(), [])

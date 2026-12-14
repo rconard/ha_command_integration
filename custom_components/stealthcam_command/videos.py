@@ -96,11 +96,14 @@ def _collect(client, device, guid, path, deadline):
         return False
     # A generic photo status alone cannot establish HD video availability.
     if detail.get("hqVideoStatus") is None:
-        url = detail.get("hqVideoUrl") or detail.get("hqImageUrl")
-        if not isinstance(url, str) or not re.fullmatch(
-            r"https://cdn\.stealthcamcommand\.com/" + device + "/" + re.escape(guid)
-            + r"(?:_[a-z0-9_-]+)?\.mp4(?:\?[^#]*)?", url, re.I
-        ):
+        links = [detail.get("hqVideoUrl"), detail.get("hqImageUrl")]
+        if isinstance(detail.get("hqImageUrls"), list):
+            links.extend(detail["hqImageUrls"])
+        pattern = re.compile(
+            r"https://(?:cdn\.stealthcamcommand\.com|s3\.us-east-1\.amazonaws\.com/prod\.env\.sc)/"
+            + device + "/" + re.escape(guid) + r"(?:_[a-z0-9_-]+)?\.mp4(?:\?[^#]*)?", re.I
+        )
+        if not any(isinstance(url, str) and pattern.fullmatch(url) for url in links):
             return False
     if time.monotonic() >= deadline or shutil.disk_usage(path.parent).free < MAX_BYTES + 256 * 1024 * 1024:
         return False
@@ -115,7 +118,7 @@ def _collect(client, device, guid, path, deadline):
         return _save_clip(response, path, deadline)
 
 
-def sync_videos(client, cameras, root, state_file, now=None):
+def sync_videos(client, cameras, root, state_file, now=None, *, archive=None):
     """Poll the shared cloud feed and remember pending orders across restarts."""
     now = now or datetime.now(timezone.utc)
     cutoff = now - WINDOW - GRACE
@@ -150,17 +153,21 @@ def sync_videos(client, cameras, root, state_file, now=None):
     else:
         offset = PAGE
 
+    if archive is not None:
+        pages.append(archive.older)
     for page in pages:
         for item in page:
             key = _identity(item)
             if not key or key[0] not in devices or not _video(item):
                 continue
             captured = _timestamp(item)
-            if key not in queue and (not captured or not cutoff <= captured <= now):
+            previously_completed = archive is not None and _status(item) == "Completed"
+            if key not in queue and not previously_completed and (not captured or not cutoff <= captured <= now):
                 continue
             status = _status(item)
             if status in ("Pending", "Requested", "Processing", "Completed"):
-                queue[key] = {"deviceId": key[0], "imageGuid": key[1], "status": status}
+                queue[key] = {"deviceId": key[0], "imageGuid": key[1], "status": status,
+                              "createdDateTime": captured.isoformat() if captured else None}
             elif status in ("Cancelled", "Canceled", "Failed", "NotRequested"):
                 queue.pop(key, None)
 
@@ -169,7 +176,8 @@ def sync_videos(client, cameras, root, state_file, now=None):
     # A fixed file name serves as a receipt across refreshes and restarts.
     for key in list(queue):
         device, guid = key
-        path = directory / f"{device}-{guid}.mp4"
+        path = (archive.video_path(key, queue[key]) if archive is not None
+                else directory / f"{device}-{guid}.mp4")
         if path.is_symlink():
             continue
         if path.is_file() and path.stat().st_size > 0:
@@ -190,6 +198,8 @@ def sync_videos(client, cameras, root, state_file, now=None):
 
     for device, camera in devices.items():
         camera["watched_videos"] = sum(d == device for d, _ in queue)
+        if archive is not None:
+            continue
         for record in camera.get("recent_photos", []):
             guid = record.get("guid")
             if isinstance(guid, str) and GUID.fullmatch(guid):
