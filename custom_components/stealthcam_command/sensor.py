@@ -1,5 +1,6 @@
 """Sensor platform for Trail Camera Monitor integration."""
 import datetime
+import math
 from typing import Any, Dict, Optional
 
 from homeassistant.components.sensor import (
@@ -42,14 +43,16 @@ async def async_setup_entry(
         entities.append(TrailCameraPeakWindowSensor(coordinator, name, pdi))
         entities.append(TrailCameraLocationSensor(coordinator, name, pdi))
 
-        if data.get("temperature") is not None:
-            entities.append(TrailCameraTemperatureSensor(coordinator, name, pdi))
-        if data.get("pressure") is not None:
-            entities.append(TrailCameraPressureSensor(coordinator, name, pdi))
-        if data.get("wind_speed") is not None:
-            entities.append(TrailCameraWindSensor(coordinator, name, pdi))
-        if data.get("moon_phase"):
-            entities.append(TrailCameraMoonPhaseSensor(coordinator, name, pdi))
+        # Weather data can appear only after a camera sends its first image.
+        entities.extend([
+            TrailCameraTemperatureSensor(coordinator, name, pdi),
+            TrailCameraPressureSensor(coordinator, name, pdi),
+            TrailCameraWindSensor(coordinator, name, pdi),
+            TrailCameraMoonPhaseSensor(coordinator, name, pdi),
+            CaptureCountSensor(coordinator, name, pdi, "captures_24h_count", "Captures Last 24 Hours"),
+            CaptureCountSensor(coordinator, name, pdi, "video_24h_count", "Videos Last 24 Hours"),
+            CaptureCountSensor(coordinator, name, pdi, "watched_videos", "Pending Video Downloads"),
+        ])
 
     entities.append(TrailCameraLastCloudSyncSensor(coordinator))
 
@@ -71,6 +74,10 @@ class TrailCameraBaseEntity(CoordinatorEntity):
         self.pdi = pdi
 
     @property
+    def available(self) -> bool:
+        return super().available and self.pdi in self.coordinator.data
+
+    @property
     def camera_data(self) -> Dict[str, Any]:
         """Get current camera data from coordinator."""
         return self.coordinator.data.get(self.pdi, {})
@@ -87,6 +94,34 @@ class TrailCameraBaseEntity(CoordinatorEntity):
         )
 
 
+def _number(value):
+    """Missing or invalid measurements must not trigger low-value alerts."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+class CaptureCountSensor(TrailCameraBaseEntity, SensorEntity):
+    """Current rolling count, not a lifetime counter."""
+
+    _attr_icon = "mdi:counter"
+
+    def __init__(self, coordinator, camera_name, pdi, key, label):
+        super().__init__(coordinator, camera_name, pdi)
+        self.key = key
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_{key}"
+        self._attr_name = f"{camera_name} {label}"
+        self._attr_native_unit_of_measurement = "videos" if "video" in key else "captures"
+
+    @property
+    def native_value(self):
+        return self.camera_data.get(self.key)
+
+
 class TrailCameraBatterySensor(TrailCameraBaseEntity, SensorEntity):
     """Battery percentage sensor."""
     _attr_device_class = SensorDeviceClass.BATTERY
@@ -100,7 +135,7 @@ class TrailCameraBatterySensor(TrailCameraBaseEntity, SensorEntity):
 
     @property
     def native_value(self) -> Optional[int]:
-        return self.camera_data.get("battery_level")
+        return _number(self.camera_data.get("battery_level"))
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
@@ -144,7 +179,7 @@ class TrailCameraSDFreeSensor(TrailCameraBaseEntity, SensorEntity):
 
     @property
     def native_value(self) -> Optional[int]:
-        return self.camera_data.get("sd_card_free_space")
+        return _number(self.camera_data.get("sd_card_free_space"))
 
 
 class TrailCameraLastCheckinSensor(TrailCameraBaseEntity, SensorEntity):
@@ -156,14 +191,19 @@ class TrailCameraLastCheckinSensor(TrailCameraBaseEntity, SensorEntity):
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_last_checkin"
         self._attr_name = f"{camera_name} Last Check-In"
 
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
     @property
-    def native_value(self) -> Optional[str]:
-        unix_ts = self.camera_data.get("last_sync_unix")
-        if unix_ts:
+    def native_value(self):
+        ts = _number(self.camera_data.get("last_sync_unix"))
+        if ts is None or ts <= 0:
+            return None
+        try:
             return datetime.datetime.fromtimestamp(
-                unix_ts / 1000.0, tz=datetime.timezone.utc
-            ).strftime("%b %-d, %-I:%M %p")
-        return "Unknown"
+                ts / 1000 if ts >= 100_000_000_000 else ts, tz=datetime.timezone.utc
+            )
+        except (ValueError, OverflowError, OSError):
+            return None
 
 
 class TrailCameraLastCaptureSensor(TrailCameraBaseEntity, SensorEntity):
@@ -175,16 +215,15 @@ class TrailCameraLastCaptureSensor(TrailCameraBaseEntity, SensorEntity):
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_last_hit"
         self._attr_name = f"{camera_name} Last Capture"
 
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
     @property
-    def native_value(self) -> str:
-        last_hit = self.camera_data.get("last_positive_hit")
-        if last_hit:
-            try:
-                dt = datetime.datetime.fromisoformat(last_hit)
-                return dt.strftime("%b %-d, %-I:%M %p")
-            except Exception:
-                return str(last_hit)[:16]
-        return "No recent capture"
+    def native_value(self):
+        try:
+            dt = datetime.datetime.fromisoformat(self.camera_data.get("last_positive_hit"))
+        except (ValueError, TypeError):
+            return None
+        return dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
@@ -315,7 +354,8 @@ class TrailCameraLocationSensor(TrailCameraBaseEntity, SensorEntity):
         lat = self.camera_data.get("latitude")
         lon = self.camera_data.get("longitude")
         heading = self.camera_data.get("heading", "Unknown")
-        if lat and lon:
+        lat, lon = _number(lat), _number(lon)
+        if lat is not None and lon is not None:
             return f"{lat:.4f}, {lon:.4f} ({heading})"
         return "No GPS lock"
 
@@ -341,8 +381,8 @@ class TrailCameraTemperatureSensor(TrailCameraBaseEntity, SensorEntity):
 
     @property
     def native_value(self) -> Optional[float]:
-        val = self.camera_data.get("temperature")
-        return round(float(val), 1) if val is not None else None
+        val = _number(self.camera_data.get("temperature"))
+        return round(val, 1) if val is not None else None
 
 
 class TrailCameraPressureSensor(TrailCameraBaseEntity, SensorEntity):
@@ -358,13 +398,13 @@ class TrailCameraPressureSensor(TrailCameraBaseEntity, SensorEntity):
 
     @property
     def native_value(self) -> Optional[float]:
-        val = self.camera_data.get("pressure")
-        return round(float(val), 2) if val is not None else None
+        val = _number(self.camera_data.get("pressure"))
+        return round(val, 2) if val is not None else None
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
         return {
-            "pressure_tendency": self.camera_data.get("pressure_tendency", "Steady")
+            "pressure_tendency": self.camera_data.get("pressure_tendency")
         }
 
 
@@ -383,7 +423,7 @@ class TrailCameraWindSensor(TrailCameraBaseEntity, SensorEntity):
         direction = self.camera_data.get("wind_direction")
         if spd is not None:
             return f"{spd} mph ({direction}°)"
-        return "Calm"
+        return None
 
 
 class TrailCameraMoonPhaseSensor(TrailCameraBaseEntity, SensorEntity):

@@ -128,6 +128,8 @@ def sync_videos(client, cameras, root, state_file, now=None):
         raise OSError("Invalid tracking path")
     state = json.loads(state_file.read_text(encoding="utf8")) if state_file.exists() else {}
     devices = {str(c["id"]): c for c in cameras.values() if c.get("id") is not None}
+    for camera in devices.values():
+        camera["saved_videos"] = []
     queue = {}
     for item in state.get("watch", []):
         key = _identity(item)
@@ -179,6 +181,7 @@ def sync_videos(client, cameras, root, state_file, now=None):
         item = queue.pop(key)
         try:
             if _collect(client, device, guid, path, deadline):
+                devices[device]["saved_videos"].append({"guid": guid, "local_file": str(path)})
                 continue
         except (OSError, ValueError, requests.RequestException):
             _LOGGER.warning("Video retrieval failed, will retry")

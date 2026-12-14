@@ -369,6 +369,7 @@ class TrailCameraClient:
     def fetch_cloud_tags(self) -> Dict[str, List[str]]:
         """Collect every matching cloud tag in service order, keyed by image GUID."""
         self.ensure_auth()
+        self.tag_lookup = "unavailable"
         tag_map: Dict[str, List[str]] = {}
         try:
             url = f"{self.base_url}/api/v1/file-manager/tags"
@@ -381,7 +382,7 @@ class TrailCameraClient:
 
             def _fetch_single_tag(tag_name: str):
                 try:
-                    p = {"takeCount": 300, "skipCount": 0, "tags": [tag_name]}
+                    p = {"takeCount": 600, "skipCount": 0, "tags": [tag_name]}
                     r = self.session.post(
                         f"{self.base_url}/api/v6/file-manager/images",
                         json=p,
@@ -389,19 +390,31 @@ class TrailCameraClient:
                         allow_redirects=False,
                     )
                     if r.status_code == 200:
-                        return tag_name, r.json().get("images", [])
+                        payload = r.json()
+                        return tag_name, payload.get("images") if isinstance(payload, dict) else None
                 except requests.RequestException:
                     _LOGGER.debug("Tag query unavailable")
-                return tag_name, []
+                return tag_name, None
 
             with ThreadPoolExecutor(max_workers=8) as executor:
                 names = dict.fromkeys(t for t in tags if isinstance(t, str) and t.strip())
                 results = executor.map(_fetch_single_tag, names)
+                self.tag_lookup = "ok" if len(names) == len(tags) else "partial"
                 for tag_name, images in results:
+                    if not isinstance(images, list):
+                        self.tag_lookup = "partial"
+                        continue
+                    if len(images) >= 600:
+                        self.tag_lookup = "partial"
                     for img in images:
+                        if not isinstance(img, dict):
+                            self.tag_lookup = "partial"
+                            continue
                         guid = img.get("imageGuid") or img.get("guid")
-                        if guid:
-                            tag_map.setdefault(guid, []).append(tag_name)
+                        if isinstance(guid, str) and guid:
+                            matches = tag_map.setdefault(guid, [])
+                            if tag_name not in matches:
+                                matches.append(tag_name)
         except requests.RequestException:
             _LOGGER.warning("Cloud tags unavailable")
         return tag_map
@@ -470,13 +483,22 @@ class TrailCameraClient:
             midday_24h = 0
             night_24h = 0
 
-            latest_capture_time = None
+            latest_capture_time = latest_img.get("createdDateTime") or latest_img.get("uploadedTime")
             if dev_captures:
-                latest_capture_time = dev_captures[0].get("createdDateTime") or dev_captures[0].get("uploadedTime")
+                latest_capture_time = dev_captures[0].get("createdDateTime") or dev_captures[0].get("uploadedTime") or latest_capture_time
 
+            capture_feed = {}
             prev_tag: Optional[str] = None
             for c in dev_captures:
                 v_info = extract_video_info(c)
+                guid = c.get("imageGuid") or c.get("guid")
+                if isinstance(guid, str) and guid:
+                    capture_feed[guid] = {
+                        "guid": guid,
+                        "created_at": c.get("createdDateTime") or c.get("uploadedTime"),
+                        "is_video": v_info["is_video"],
+                        "vendor_tags": cloud_tags.get(guid, []),
+                    }
                 if v_info["is_video"]:
                     video_captures_count += 1
                 tag = extract_species_tag(c, active_tags)
@@ -608,7 +630,7 @@ class TrailCameraClient:
                     "device_id": dev_id,
                     "hq_video_status": c.get("hqVideoStatus"),
                     "standard_url": img_urls[0] if img_urls else c.get("imageUrl"),
-                    "hq_photo_status": c.get("hqPhotoStatus", "NotRequested"),
+                    "hq_photo_status": c.get("hqPhotoStatus"),
                     "vendor_tags": cloud_tags.get(guid, []),
                     "tag": tag,
                     "is_buck": is_buck,
@@ -642,6 +664,8 @@ class TrailCameraClient:
 
             latest_guid = latest_img.get("imageGuid") or latest_img.get("guid")
             result[pdi] = {
+                "capture_feed": capture_feed,
+                "tag_lookup": self.tag_lookup,
                 "vendor_device": vendor_record(dev),
                 "vendor_status": vendor_record(status),
                 "vendor_capture": vendor_record(latest_img),
@@ -659,13 +683,13 @@ class TrailCameraClient:
                 "longitude": dev.get("longitude"),
                 "rotate_angle": rotate_angle,
                 "heading": f"{heading_cardinal} ({rotate_angle}°)" if rotate_angle is not None else "Unknown",
-                "is_active": dev.get("isActive", True),
+                "is_active": dev.get("isActive"),
                 # Hardware Telemetry
-                "battery_level": status.get("batteryLevel", 0),
-                "battery_volt": status.get("batteryVolt", 0.0),
-                "signal_strength": status.get("signalStrength", "Unknown"),
-                "rssi": status.get("rssi", 0),
-                "sd_card_free_space": status.get("sdCardFreeSpace", 0),
+                "battery_level": status.get("batteryLevel"),
+                "battery_volt": status.get("batteryVolt"),
+                "signal_strength": status.get("signalStrength"),
+                "rssi": status.get("rssi"),
+                "sd_card_free_space": status.get("sdCardFreeSpace"),
                 "last_sync_unix": status.get("lastSyncDateUnixTime"),
                 "firmware_version": status.get("firmwareVersion", "Unknown"),
                 # Photo, Video & Environmental Telemetry
@@ -685,7 +709,7 @@ class TrailCameraClient:
                 "latest_video_url": latest_v_info["video_url"],
                 "temperature": latest_img.get("temperature"),
                 "pressure": latest_img.get("pressure"),
-                "pressure_tendency": latest_img.get("pressureTendency", "Steady"),
+                "pressure_tendency": latest_img.get("pressureTendency"),
                 "wind_speed": latest_img.get("wind"),
                 "wind_direction": latest_img.get("windDirection"),
                 "moon_phase": latest_img.get("moonPhase"),

@@ -40,9 +40,24 @@ To display the labels on a dashboard, paste this into a Markdown card and substi
 {{ (state_attr(photo, 'vendor_tags') or []) | join(', ') or 'No cloud tags found' }}
 ```
 
-The tag lookup checks up to 300 images per tag. An empty list can mean the lookup failed or the image fell outside that window. Check `vendor_capture` for labels or flags supplied directly with the image. Fields vary by camera and account.
+The tag lookup asks for up to 600 images per tag. Trail Cam reports `tag_lookup` as `ok`, `partial` (a query failed or reached the page limit) or `unavailable` (the tag list could not be read). The service may impose its own page limits. An empty list can mean the lookup failed or the image fell outside that window. Check `vendor_capture` for labels or flags supplied directly with the image. Fields vary by camera and account.
 
 The existing `tag` attribute selects a single normalized label for compatibility. The integration calculates the category sensors locally. For example, consecutive captures with the same buck or doe label count once in the corresponding sensor. These counts cannot tell you how many individual animals appeared. Use the vendor attributes when you need the source values.
+
+## Automations and history
+
+Each camera has an **Activity** event entity. In the automation editor, select that entity and the event type you want. Use the triggering state’s attributes to identify each capture in a burst. The photo slots can shift before the automation runs.
+
+| Event type | When it fires | Attributes |
+| --- | --- | --- |
+| `photo` or `video_preview` | A new GUID appears in the cloud history | `guid`, `created_at`, `is_video`, `vendor_tags`, `tag_lookup` |
+| `video_saved` | An MP4 finishes downloading locally | `guid`, `local_file` |
+
+The first successful poll establishes a baseline for captures. Later polls process new records in reverse feed order and remember up to 1,200 GUIDs per camera in memory. A changed tag alone does not repeat an event. Polling can miss captures during downtime or if more than 600 arrive between polls. A newly indexed older capture can trigger an event. The event time is when Home Assistant saw the change.
+
+**Last Check-In** and **Last Capture** are timestamp sensors. Timestamps without an offset are interpreted as UTC. Use numeric thresholds for battery, storage, **Captures Last 24 Hours**, **Videos Last 24 Hours** or **Pending Video Downloads**. The last sensor counts tracked orders waiting for local retrieval. It stays unknown if local video tracking has not run.
+
+The full vendor records, direct links and repeated photo lists are available in live camera state. The integration excludes those large attributes from Recorder history. Use the smaller sensor states for longer-term trends.
 
 ## Privacy and account access
 

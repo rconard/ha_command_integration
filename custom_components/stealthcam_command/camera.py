@@ -33,6 +33,17 @@ async def async_setup_entry(
 class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     """Camera entity representing the latest photo captured by trail camera."""
 
+    # Available in live state and templates without copying large records to history.
+    _unrecorded_attributes = frozenset({
+        "vendor_device", "vendor_status", "vendor_capture", "recent_photos",
+        "buck_photos", "doe_photos", "person_photos", "local_files",
+        "image_url", "thumbnail_url", "hd_image_url", "video_url", "frame_urls",
+    })
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.pdi in self.coordinator.data
+
     def __init__(
         self,
         coordinator: TrailCameraDataUpdateCoordinator,
@@ -74,6 +85,7 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
     def extra_state_attributes(self) -> Dict[str, Any]:
         """Return extra state attributes."""
         return {
+            "tag_lookup": self.camera_data.get("tag_lookup"),
             "vendor_device": self.camera_data.get("vendor_device", {}),
             "vendor_status": self.camera_data.get("vendor_status", {}),
             "vendor_capture": self.camera_data.get("vendor_capture", {}),
@@ -86,7 +98,7 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
             "guid": self.camera_data.get("latest_image_guid"),
             "temperature": self.camera_data.get("temperature"),
             "pressure": self.camera_data.get("pressure"),
-            "pressure_tendency": self.camera_data.get("pressure_tendency", "Steady"),
+            "pressure_tendency": self.camera_data.get("pressure_tendency"),
             "wind_speed": self.camera_data.get("wind_speed"),
             "wind_direction": self.camera_data.get("wind_direction"),
             "moon_phase": self.camera_data.get("moon_phase"),
@@ -126,6 +138,17 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
 
 class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
     """Camera entity representing a specific historical photo capture."""
+
+    # Available in live state and templates without copying large records to history.
+    _unrecorded_attributes = frozenset({
+        "vendor_device", "vendor_status", "vendor_capture", "recent_photos",
+        "buck_photos", "doe_photos", "person_photos", "local_files",
+        "image_url", "thumbnail_url", "hd_image_url", "video_url", "frame_urls",
+    })
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.pdi in self.coordinator.data
 
     def __init__(
         self,
@@ -192,7 +215,7 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
             "is_person": is_person,
             "buck_score": p.get("buck_score"),
             "hq_video_status": p.get("hq_video_status"),
-            "hq_photo_status": p.get("hq_photo_status", "NotRequested"),
+            "hq_photo_status": p.get("hq_photo_status"),
             "is_hd": p.get("is_hd", False),
             "is_video": p.get("is_video", False),
             "media_type": p.get("media_type", "CameraPhoto"),

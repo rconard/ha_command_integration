@@ -6,7 +6,7 @@ from homeassistant.const import Platform
 from .const import DOMAIN
 from .coordinator import TrailCameraDataUpdateCoordinator
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.CAMERA]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.CAMERA, Platform.EVENT]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

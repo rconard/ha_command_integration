@@ -65,11 +65,14 @@ class MobileOrders(unittest.TestCase):
         files = self.poll(5)
         self.assertEqual(len(files), 1)
         self.assertEqual(files[0].read_bytes(), CLIP)
+        self.assertEqual(self.cameras["device"]["saved_videos"],
+                         [{"guid": GUID, "local_file": str(files[0])}])
         self.assertEqual(self.cameras["device"]["watched_videos"], 0)
         self.client.session.get.reset_mock()
         self.client.capture_page = [self.capture]
         self.poll()
         self.client.session.get.assert_not_called()
+        self.assertEqual(self.cameras["device"]["saved_videos"], [])
 
     def test_no_order_or_outside_window(self):
         for state in (None, "Unknown", "NotRequested", "Cancelled", "Failed"):

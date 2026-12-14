@@ -153,6 +153,18 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(classify({"isDoeScored": True}, {}), "")
         self.assertEqual(classify({"imageGuid": "a"}, {"a": True}), "")
 
+    def test_partial_tag_lookup(self):
+        self.client.ensure_auth = MagicMock()
+        session = self.client.session
+        session.get.return_value.status_code = 200
+        session.get.return_value.json.return_value = ["Fox"]
+        session.post.return_value.status_code = 503
+        self.assertEqual(self.client.fetch_cloud_tags(), {})
+        self.assertEqual(self.client.tag_lookup, "partial")
+        session.get.return_value.status_code = 503
+        self.assertEqual(self.client.fetch_cloud_tags(), {})
+        self.assertEqual(self.client.tag_lookup, "unavailable")
+
     def test_multiple_vendor_tags(self):
         self.client.ensure_auth = MagicMock()
         session = self.client.session
@@ -196,6 +208,9 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(len(data["2"]["recent_photos"]), 36)
         self.assertEqual(data["2"]["recent_photos"][0]["image_url"], self.url)
         self.assertEqual(data["2"]["person_hits_count"], 40)
+        self.assertIsNone(data["2"]["battery_level"])
+        self.assertEqual(len(data["2"]["capture_feed"]), 40)
+        self.assertEqual(data["2"]["tag_lookup"], "ok")
         self.assertEqual(data["2"]["vendor_device"], devices[1])
         self.assertEqual(data["2"]["vendor_status"]["newField"], 0)
         self.assertEqual(data["2"]["vendor_capture"], captures[0])
@@ -217,7 +232,7 @@ class CameraTests(unittest.TestCase):
                          [base + "/api/v1/login"] + [base + "/api/v6/file-manager/images"] * 2)
         self.assertEqual([call.kwargs["json"] for call in session.post.call_args_list[1:]],
                          [{"takeCount": 600, "skipCount": 0},
-                          {"takeCount": 300, "skipCount": 0, "tags": ["Person"]}])
+                          {"takeCount": 600, "skipCount": 0, "tags": ["Person"]}])
         session.patch.assert_not_called()
         session.delete.assert_not_called()
         session.put.assert_not_called()
