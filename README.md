@@ -46,7 +46,7 @@ The existing `tag` attribute selects a single normalized label for compatibility
 
 ## Automations and history
 
-Each camera has an **Activity** event entity. In the automation editor, select that entity and the event type you want. Use the triggering state’s attributes to identify each capture in a burst. The photo slots can shift before the automation runs.
+Each camera has an **Activity** event entity. In the automation editor, select that entity and the event type you want. Use the triggering stateâ€™s attributes to identify each capture in a burst. The photo slots can shift before the automation runs.
 
 | Event type | When it fires | Attributes |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ The first successful poll establishes a baseline for captures. Later polls proce
 
 **Last Check-In** and **Last Capture** are timestamp sensors. Timestamps without an offset are interpreted as UTC. Use numeric thresholds for battery, storage, **Captures Last 24 Hours**, **Videos Last 24 Hours** or **Pending Video Downloads**. Pending Video Downloads counts tracked orders waiting for local retrieval. It stays unknown if local video tracking has not run.
 
-For power alerts, check **Battery** and **External Battery** separately. Each also has a voltage sensor. **Raw RSSI** preserves the reported number without assuming dBm. **Camera Error Code** reports the vendor’s raw error value.
+For power alerts, check **Battery** and **External Battery** separately. Each also has a voltage sensor. **Raw RSSI** preserves the reported number without assuming dBm. **Camera Error Code** reports the vendorâ€™s raw error value.
 
 The full vendor records, direct links and repeated photo lists are available in live camera state. The integration excludes those large attributes from Recorder history. Use the smaller sensor states for longer-term trends.
 
@@ -71,7 +71,7 @@ Entity attributes can include GPS coordinates, direct media links, camera identi
 
 During each refresh the integration saves media under `stealthcam_command/<entry ID>/` in the local media directory. The `local_files` attribute lists saved files. The integration prefers an existing HD photo, then the standard image, then a thumbnail. For video previews, it saves matching numbered JPEG frames and displays one still.
 
-No edits to Home Assistant’s allowlist or camera URLs are needed. Local downloads require a writable `local` media directory. On the Trail Cam entity, check `cache_status` (ready, empty, partial, unavailable or error), `cached_stills` and `cache_expected`. A partial cache can fill during later polls. A positive `cache_unsupported` counts records without a usable candidate, for example an unfamiliar preview format. Do not post signed URLs when reporting a problem.
+No edits to Home Assistantâ€™s allowlist or camera URLs are needed. Local downloads require a writable `local` media directory. On the Trail Cam entity, check `cache_status` (ready, empty, partial, unavailable or error), `cached_stills` and `cache_expected`. A partial cache can fill during later polls. A positive `cache_unsupported` counts records without a usable candidate, for example an unfamiliar preview format. Do not post signed URLs when reporting a problem.
 
 The rolling image cache allows 512 MiB per account and 12 MiB per JPEG or PNG. When space runs low it removes older files outside the current capture set first. If current files fill the budget, new downloads wait. The worker stops starting new transfers after 45 seconds and retries on later polls while the captures remain available. Keep a separate copy of important photos.
 

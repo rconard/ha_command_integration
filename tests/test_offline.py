@@ -20,6 +20,11 @@ class CameraTests(unittest.TestCase):
         self.hosts = frozenset({"photos.example.invalid"})
         self.url = "https://photos.example.invalid/photo.jpg"
 
+    def test_marketplace_text_encoding(self):
+        for path in [COMPONENT.parents[1] / "README.md", *COMPONENT.rglob("*.json"),
+                     *COMPONENT.rglob("*.py")]:
+            path.read_text(encoding="utf-8")
+
     def test_signed_vendor_bucket(self):
         guid = "11111111-2222-3333-4444-555555555555"
         base = f"https://s3.us-east-1.amazonaws.com/prod.env.sc/42/{guid}"
