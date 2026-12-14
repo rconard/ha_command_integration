@@ -1,4 +1,4 @@
-"""DataUpdateCoordinator for Stealth Cam Command."""
+"""DataUpdateCoordinator for Trail Camera Monitor."""
 import datetime
 import logging
 from pathlib import Path
@@ -9,21 +9,21 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .stealthcam_api.client import StealthCamClient, StealthCamAuthError, StealthCamAPIError
+from .camera_api.client import TrailCameraClient, TrailCameraAuthError, TrailCameraAPIError
 from .const import DOMAIN, CONF_EMAIL, CONF_PASSWORD, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
 
 
-class StealthCamDataUpdateCoordinator(DataUpdateCoordinator):
-    """Class to manage fetching Stealth Cam data from cloud."""
+class TrailCameraDataUpdateCoordinator(DataUpdateCoordinator):
+    """Class to manage fetching trail camera data from cloud."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize coordinator."""
         self.entry = entry
         email = entry.data[CONF_EMAIL]
         password = entry.data[CONF_PASSWORD]
-        self.client = StealthCamClient(email=email, password=password)
+        self.client = TrailCameraClient(email=email, password=password)
         self.last_sync = None
         self.video_state = Path(hass.config.path(f"stealthcam_videos_{entry.entry_id}.json"))
         media_dir = hass.config.media_dirs.get("local")
@@ -39,7 +39,7 @@ class StealthCamDataUpdateCoordinator(DataUpdateCoordinator):
         )
 
     async def _async_update_data(self):
-        """Fetch data from Stealth Cam Command API."""
+        """Fetch data from the camera service."""
         try:
             data = await self.hass.async_add_executor_job(self.client.get_full_camera_data)
             self.last_sync = datetime.datetime.now(datetime.timezone.utc)
@@ -49,15 +49,15 @@ class StealthCamDataUpdateCoordinator(DataUpdateCoordinator):
                         cache_media, data, self.cache_dir, self.media_hosts
                     )
                 except OSError:
-                    _LOGGER.warning("Unable to save COMMAND media to the local media directory")
+                    _LOGGER.warning("Unable to save camera media to the local media directory")
                 try:
                     await self.hass.async_add_executor_job(
                         sync_videos, self.client, data, self.cache_dir, self.video_state
                     )
-                except (OSError, ValueError, StealthCamAPIError, StealthCamAuthError):
-                    _LOGGER.warning("COMMAND video tracking failed, will retry on next refresh")
+                except (OSError, ValueError, TrailCameraAPIError, TrailCameraAuthError):
+                    _LOGGER.warning("Video tracking failed, will retry on next refresh")
             else:
-                _LOGGER.warning("Local media directory unavailable, skipping COMMAND downloads")
+                _LOGGER.warning("Local media directory unavailable, skipping camera downloads")
             return data
-        except (StealthCamAuthError, StealthCamAPIError) as err:
-            raise UpdateFailed(f"Error communicating with Stealth Cam API: {err}") from err
+        except (TrailCameraAuthError, TrailCameraAPIError) as err:
+            raise UpdateFailed(f"Error communicating with trail camera API: {err}") from err

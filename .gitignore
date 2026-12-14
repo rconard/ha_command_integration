@@ -43,11 +43,7 @@ fix_photo_reels.py
 *.log
 *.zip
 
-# Allow specific PNG branding icons
-!icon.png
-!icon@2x.png
-!logo.png
-!logo@2x.png
+*.png
 
 # IDE & OS
 .idea/
@@ -55,7 +51,7 @@ fix_photo_reels.py
 *.swp
 .DS_Store
 
-# Local COMMAND state and media
+# Local camera state and media
 stealthcam_videos_*.json
 *.mp4
 *.jpeg

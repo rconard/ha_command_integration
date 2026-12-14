@@ -1,4 +1,4 @@
-"""Retrieve a bounded still image without sending the COMMAND session."""
+"""Retrieve a bounded still image without sending the account session."""
 
 import hashlib
 from pathlib import Path
@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import requests
 
 MAX_PHOTO_BYTES = 12 * 1024 * 1024
-COMMAND_HOST = "app.stealthcamcommand.com"
+APP_HOST = "app.stealthcamcommand.com"
 MEDIA_HOST = "cdn.stealthcamcommand.com"
 
 
@@ -23,7 +23,7 @@ def select_still(record: dict, *, latest: bool = False) -> str | None:
     hd = record.get(prefix + "hd_image_url")
     image = record.get(prefix + "image_url")
     if record.get(prefix + "is_video") or video:
-        # COMMAND renders numbered stills. Never construct or request missing frames.
+        # The viewer renders numbered stills. Never construct or request missing frames.
         guid = record.get("latest_image_guid" if latest else "guid")
         if not isinstance(guid, str) or not guid:
             return None
@@ -51,7 +51,7 @@ def fetch_photo(url: str | None, hosts: frozenset[str]) -> bytes | None:
 
 
 def _download(url, hosts, kind):
-    """Separate anonymous session, no redirects and no COMMAND API routes."""
+    """Separate anonymous session, no redirects and no app API routes."""
     limit = {"jpg": MAX_PHOTO_BYTES, "png": MAX_PHOTO_BYTES}[kind]
     extensions = (".jpg", ".jpeg") if kind == "jpg" else ("." + kind,)
     if not isinstance(url, str) or not url.isascii() or "\\" in url:
@@ -60,7 +60,7 @@ def _download(url, hosts, kind):
         parts = urlsplit(url)
         if (
             parts.scheme != "https"
-            or parts.hostname not in hosts | {COMMAND_HOST, MEDIA_HOST}
+            or parts.hostname not in hosts | {APP_HOST, MEDIA_HOST}
             or parts.netloc.lower() not in (parts.hostname, f"{parts.hostname}:443")
             or not parts.path.lower().endswith(extensions)
             or parts.path.lower().lstrip("/").startswith("api/")

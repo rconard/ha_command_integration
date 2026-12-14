@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest an idea or enhancement for Stealth Cam Command
+about: Suggest an idea or enhancement for Trail Camera Monitor
 title: '[FEATURE] '
 labels: enhancement
 ---

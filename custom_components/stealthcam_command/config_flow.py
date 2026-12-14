@@ -1,4 +1,4 @@
-"""Config flow for Stealth Cam Command integration."""
+"""Config flow for Trail Camera Monitor integration."""
 import logging
 from typing import Any, Dict, Optional
 import voluptuous as vol
@@ -7,7 +7,7 @@ from homeassistant import config_entries
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers import selector
 
-from .stealthcam_api.client import StealthCamClient, StealthCamAuthError
+from .camera_api.client import TrailCameraClient, TrailCameraAuthError
 from .const import DOMAIN, CONF_EMAIL, CONF_PASSWORD
 
 _LOGGER = logging.getLogger(__name__)
@@ -20,8 +20,8 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 )
 
 
-class StealthCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Stealth Cam Command."""
+class TrailCameraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """Handle a config flow for Trail Camera Monitor."""
 
     VERSION = 1
 
@@ -33,19 +33,19 @@ class StealthCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             email = user_input[CONF_EMAIL]
             password = user_input[CONF_PASSWORD]
-            client = StealthCamClient(email=email, password=password)
+            client = TrailCameraClient(email=email, password=password)
 
             try:
                 await self.hass.async_add_executor_job(client.login)
-            except StealthCamAuthError:
+            except TrailCameraAuthError:
                 errors["base"] = "invalid_auth"
             except Exception:
-                _LOGGER.error("Unable to connect to COMMAND")
+                _LOGGER.error("Unable to connect to the camera service")
                 errors["base"] = "cannot_connect"
             else:
                 await self.async_set_unique_id(email.lower())
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=f"Stealth Cam ({email})", data=user_input)
+                return self.async_create_entry(title=f"Trail Camera Monitor ({email})", data=user_input)
             finally:
                 client.session.close()
 

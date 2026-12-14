@@ -1,4 +1,4 @@
-"""Camera platform for Stealth Cam Command integration."""
+"""Camera platform for Trail Camera Monitor integration."""
 from typing import Any, Dict, Optional
 from homeassistant.components.camera import Camera
 from homeassistant.config_entries import ConfigEntry
@@ -8,7 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import StealthCamDataUpdateCoordinator
+from .coordinator import TrailCameraDataUpdateCoordinator
 from .media import camera_still, select_still
 
 
@@ -17,25 +17,25 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Stealth Cam camera entities based on a config entry."""
-    coordinator: StealthCamDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    """Set up trail camera camera entities based on a config entry."""
+    coordinator: TrailCameraDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities = []
 
     for pdi, data in coordinator.data.items():
         name = data["name"]
-        entities.append(StealthCamLatestPhotoCamera(coordinator, name, pdi))
+        entities.append(TrailCameraLatestPhotoCamera(coordinator, name, pdi))
         for idx in range(36):
-            entities.append(StealthCamCapturePhotoCamera(coordinator, name, pdi, idx))
+            entities.append(TrailCameraCapturePhotoCamera(coordinator, name, pdi, idx))
 
     async_add_entities(entities)
 
 
-class StealthCamLatestPhotoCamera(CoordinatorEntity, Camera):
-    """Camera entity representing the latest photo captured by Stealth Cam."""
+class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
+    """Camera entity representing the latest photo captured by trail camera."""
 
     def __init__(
         self,
-        coordinator: StealthCamDataUpdateCoordinator,
+        coordinator: TrailCameraDataUpdateCoordinator,
         camera_name: str,
         pdi: str,
     ) -> None:
@@ -64,9 +64,9 @@ class StealthCamLatestPhotoCamera(CoordinatorEntity, Camera):
         """Return device information."""
         return DeviceInfo(
             identifiers={(DOMAIN, f"{self.coordinator.entry.entry_id}_{self.pdi}")},
-            name=f"Stealth Cam {self.camera_name}",
-            manufacturer=self.camera_data.get("manufacturer", "Stealth Cam"),
-            model=self.camera_data.get("model", "Connect Max 2"),
+            name=self.camera_name,
+            manufacturer=self.camera_data.get("manufacturer"),
+            model=self.camera_data.get("model"),
             sw_version=self.camera_data.get("firmware_version"),
         )
 
@@ -120,12 +120,12 @@ class StealthCamLatestPhotoCamera(CoordinatorEntity, Camera):
         return camera_still(self.camera_data, self.coordinator.media_hosts, latest=True)
 
 
-class StealthCamCapturePhotoCamera(CoordinatorEntity, Camera):
+class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
     """Camera entity representing a specific historical photo capture."""
 
     def __init__(
         self,
-        coordinator: StealthCamDataUpdateCoordinator,
+        coordinator: TrailCameraDataUpdateCoordinator,
         camera_name: str,
         pdi: str,
         index: int,
@@ -158,7 +158,7 @@ class StealthCamCapturePhotoCamera(CoordinatorEntity, Camera):
         """Return device information."""
         return DeviceInfo(
             identifiers={(DOMAIN, f"{self.coordinator.entry.entry_id}_{self.pdi}")},
-            name=f"Stealth Cam {self.camera_name}",
+            name=self.camera_name,
         )
 
     @property

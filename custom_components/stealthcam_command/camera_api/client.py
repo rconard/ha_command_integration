@@ -1,9 +1,10 @@
-"""Stealth Cam Command API Client."""
+"""Trail Camera Monitor API Client."""
 
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 from collections import Counter
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional
 import requests
@@ -14,11 +15,11 @@ BASE_URL_US = "https://app.stealthcamcommand.com"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 
-class StealthCamAuthError(Exception):
+class TrailCameraAuthError(Exception):
     """Exception raised when authentication fails."""
 
 
-class StealthCamAPIError(Exception):
+class TrailCameraAPIError(Exception):
     """Exception raised when an API call fails."""
 
 
@@ -31,27 +32,28 @@ def degrees_to_cardinal(deg: Optional[float]) -> str:
     return dirs[(val % 16)]
 
 
+def _capture_label(text: str) -> str:
+    """Preserve generic deer and fawn labels without inferring sex."""
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    if words & {"human", "person", "people"}:
+        return "person"
+    for label in ("fawn", "buck", "doe", "deer"):
+        if label in words:
+            return label
+    return ""
+
+
 def extract_species_tag(c: Dict[str, Any], active_tags: Dict[str, Any]) -> str:
-    """Extract and normalize species tag (buck, doe, person) from image capture data."""
+    """Normalize capture tags without claiming independent verification."""
     guid = c.get("imageGuid") or c.get("guid")
-    if guid and guid in active_tags:
-        raw_tag = active_tags[guid]
-        if raw_tag is True:
-            return "buck"
-        if isinstance(raw_tag, str) and raw_tag:
-            low = raw_tag.lower().strip()
-            if "buck" in low or "antler" in low:
-                return "buck"
-            if "doe" in low or "fawn" in low or "deer" in low:
-                return "doe"
-            if "human" in low or "person" in low or "people" in low:
-                return "person"
-            return low
+    raw_tag = active_tags.get(guid)
+    if isinstance(raw_tag, str) and raw_tag.strip():
+        return _capture_label(raw_tag) or raw_tag.lower().strip()
 
     # Direct booleans
-    if c.get("isBuckScored") or c.get("isBuck") or c.get("isWhitetailBuck") or c.get("whitetailBuck"):
+    if c.get("isBuck") or c.get("isWhitetailBuck") or c.get("whitetailBuck"):
         return "buck"
-    if c.get("isDoeScored") or c.get("isDoe") or c.get("isWhitetailDoe") or c.get("whitetailDoe"):
+    if c.get("isDoe") or c.get("isWhitetailDoe") or c.get("whitetailDoe"):
         return "doe"
     if c.get("isPerson") or c.get("isHuman") or c.get("humanDetected") or c.get("isPersonDetected"):
         return "person"
@@ -71,15 +73,9 @@ def extract_species_tag(c: Dict[str, Any], active_tags: Dict[str, Any]) -> str:
     ]
     for cand in string_candidates:
         if isinstance(cand, str) and cand:
-            low = cand.lower()
-            if "buck" in low or "antler" in low:
-                return "buck"
-            if "doe" in low or "fawn" in low:
-                return "doe"
-            if "human" in low or "person" in low or "people" in low:
-                return "person"
-            if "deer" in low:
-                return "doe"
+            label = _capture_label(cand)
+            if label:
+                return label
 
     # List or collection fields (tags, userTags, aiTags, labels, filterTags, imageTags)
     list_candidates = [
@@ -109,15 +105,9 @@ def extract_species_tag(c: Dict[str, Any], active_tags: Dict[str, Any]) -> str:
                         or item.get("species")
                         or ""
                     ).lower()
-                if text:
-                    if "buck" in text or "antler" in text:
-                        return "buck"
-                    if "doe" in text or "fawn" in text:
-                        return "doe"
-                    if "human" in text or "person" in text or "people" in text:
-                        return "person"
-                    if "deer" in text:
-                        return "doe"
+                label = _capture_label(text)
+                if label:
+                    return label
 
     return ""
 
@@ -224,8 +214,8 @@ def extract_video_info(c: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-class StealthCamClient:
-    """Client for interacting with the Stealth Cam Command Cloud REST API."""
+class TrailCameraClient:
+    """Client for interacting with the camera service."""
 
     def __init__(
         self,
@@ -233,7 +223,7 @@ class StealthCamClient:
         password: str,
         timeout: int = 20,
     ):
-        """Initialize the Stealth Cam client."""
+        """Initialize the trail camera client."""
         self.email = email
         self.password = password
         self.base_url = BASE_URL_US
@@ -260,7 +250,7 @@ class StealthCamClient:
         try:
             res = self.session.post(url, json=payload, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
-                raise StealthCamAuthError(
+                raise TrailCameraAuthError(
                     f"Login failed (HTTP {res.status_code})"
                 )
             data = res.json()
@@ -268,14 +258,14 @@ class StealthCamClient:
             self.token_expiry_unix = data.get("expiredUnixTime")
             self.user_id = data.get("userId")
             if not self.access_token:
-                raise StealthCamAuthError("No accessToken returned in login response")
+                raise TrailCameraAuthError("No accessToken returned in login response")
 
             self.session.headers.update({
                 "Authorization": f"Bearer {self.access_token}"
             })
             return data
         except requests.RequestException:
-            raise StealthCamAuthError("Network error during login") from None
+            raise TrailCameraAuthError("Network error during login") from None
 
     def ensure_auth(self) -> None:
         """Ensure token is valid or re-login if expired."""
@@ -293,12 +283,12 @@ class StealthCamClient:
         try:
             res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
-                raise StealthCamAPIError(
+                raise TrailCameraAPIError(
                     f"Failed to fetch devices (HTTP {res.status_code})"
                 )
             return res.json()
         except requests.RequestException:
-            raise StealthCamAPIError("Network error fetching devices") from None
+            raise TrailCameraAPIError("Network error fetching devices") from None
 
     def get_device_statuses(
         self, physical_device_identifiers: List[str]
@@ -314,13 +304,13 @@ class StealthCamClient:
         try:
             res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
-                raise StealthCamAPIError(
+                raise TrailCameraAPIError(
                     f"Failed to fetch device statuses (HTTP {res.status_code})"
                 )
             data = res.json()
             return data.get("cameraStatuses", [])
         except requests.RequestException:
-            raise StealthCamAPIError("Network error fetching statuses") from None
+            raise TrailCameraAPIError("Network error fetching statuses") from None
 
     def get_latest_images(self) -> List[Dict[str, Any]]:
         """Retrieve latest captured photos with environmental data for all cameras."""
@@ -329,13 +319,13 @@ class StealthCamClient:
         try:
             res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
-                raise StealthCamAPIError(
+                raise TrailCameraAPIError(
                     f"Failed to fetch latest images (HTTP {res.status_code})"
                 )
             data = res.json()
             return data if isinstance(data, list) else []
         except requests.RequestException:
-            raise StealthCamAPIError("Network error fetching latest images") from None
+            raise TrailCameraAPIError("Network error fetching latest images") from None
 
     def get_recent_captures(self, limit: int = 600, *, offset: int = 0) -> List[Dict[str, Any]]:
         """Fetch historical batch of photo captures across all cameras for statistical modeling."""
@@ -347,20 +337,20 @@ class StealthCamClient:
             if res.status_code == 200:
                 data = res.json()
                 return data.get("images", [])
-            raise StealthCamAPIError(f"Failed to fetch recent images (HTTP {res.status_code})")
+            raise TrailCameraAPIError(f"Failed to fetch recent images (HTTP {res.status_code})")
         except requests.RequestException:
-            raise StealthCamAPIError("Unable to fetch recent images") from None
+            raise TrailCameraAPIError("Unable to fetch recent images") from None
 
     def history_page(self, offset, limit):
         """History outages should not prevent checking already known orders."""
         try:
             return self.get_recent_captures(limit=limit, offset=offset)
-        except StealthCamAPIError:
-            _LOGGER.warning("Older COMMAND metadata unavailable")
+        except TrailCameraAPIError:
+            _LOGGER.warning("Older capture metadata unavailable")
             return None
 
     def fetch_cloud_tags(self) -> Dict[str, str]:
-        """Fetch all species tags from the Command Cloud and map image GUIDs to tag names."""
+        """Fetch all species tags from the camera service and map image GUIDs to tag names."""
         self.ensure_auth()
         tag_map: Dict[str, str] = {}
         try:
@@ -431,13 +421,13 @@ class StealthCamClient:
             dev_id = dev.get("deviceId")
             status = status_map.get(pdi, {})
             if not pdi or pdi in result:
-                raise StealthCamAPIError("Missing or duplicate physical camera identifier")
+                raise TrailCameraAPIError("Missing or duplicate physical camera identifier")
             latest_img = images_by_id.get(dev_id, {})
             if not latest_img and name_counts[name] == 1:
                 latest_img = images_by_name.get(name, {})
             dev_captures = captures_by_dev.get(dev_id, [])
 
-            # Determine last positive hit / detection timestamp
+            # Summarize available captures for this device
             now_utc = datetime.datetime.now(datetime.timezone.utc)
             total_hits = len(dev_captures)
             buck_hits_count = 0
@@ -462,9 +452,9 @@ class StealthCamClient:
             midday_24h = 0
             night_24h = 0
 
-            last_hit_dt = None
+            latest_capture_time = None
             if dev_captures:
-                last_hit_dt = dev_captures[0].get("createdDateTime") or dev_captures[0].get("uploadedTime")
+                latest_capture_time = dev_captures[0].get("createdDateTime") or dev_captures[0].get("uploadedTime")
 
             prev_tag: Optional[str] = None
             for c in dev_captures:
@@ -638,7 +628,7 @@ class StealthCamClient:
                 "model": dev.get("deviceType", {}).get("deviceTypeName", dev.get("deviceModel")),
                 "manufacturer": dev.get("manufacturer"),
                 "carrier": dev.get("carrier"),
-                # GPS & Position Intelligence
+                # Camera position
                 "latitude": dev.get("latitude"),
                 "longitude": dev.get("longitude"),
                 "rotate_angle": rotate_angle,
@@ -673,8 +663,8 @@ class StealthCamClient:
                 "wind_speed": latest_img.get("wind"),
                 "wind_direction": latest_img.get("windDirection"),
                 "moon_phase": latest_img.get("moonPhase"),
-                # Hunting & Stand Breakdown - All-Time & 24-Hour
-                "last_positive_hit": last_hit_dt,
+                # Capture statistics for the available history and the past 24 hours
+                "last_positive_hit": latest_capture_time,
                 "total_analyzed_captures": total_hits,
                 "buck_hits_count": buck_hits_count,
                 "doe_hits_count": doe_hits_count,

@@ -9,14 +9,14 @@ from unittest.mock import MagicMock, patch
 COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "stealthcam_command"
 
 
-class CommandTests(unittest.TestCase):
+class CameraTests(unittest.TestCase):
     def setUp(self):
         self.http = MagicMock()
         self.http.RequestException = OSError
         with patch.dict(sys.modules, {"requests": self.http}):
-            self.api = runpy.run_path(str(COMPONENT / "stealthcam_api" / "client.py"))
+            self.api = runpy.run_path(str(COMPONENT / "camera_api" / "client.py"))
             self.media = runpy.run_path(str(COMPONENT / "media.py"))
-        self.client = self.api["StealthCamClient"]("sample@example.invalid", "dummy")
+        self.client = self.api["TrailCameraClient"]("sample@example.invalid", "dummy")
         self.hosts = frozenset({"photos.example.invalid"})
         self.url = "https://photos.example.invalid/photo.jpg"
 
@@ -47,7 +47,7 @@ class CommandTests(unittest.TestCase):
             self.assertIsNone(select(capture, latest=bool(prefix)))
         self.assertEqual(select({"image_url": "still.jpg"}), "still.jpg")
 
-    def test_command_preview(self):
+    def test_camera_preview(self):
         base = "https://cdn.stealthcamcommand.com/42/sample"
         frames = [f"{base}_{i}.JPG" for i in range(1, 4)]
         video = self.api["extract_video_info"]({
@@ -137,10 +137,21 @@ class CommandTests(unittest.TestCase):
         response = self.client.session.post.return_value
         response.status_code = 403
         response.text = "sensitive response"
-        with self.assertRaises(self.api["StealthCamAuthError"]) as caught:
+        with self.assertRaises(self.api["TrailCameraAuthError"]) as caught:
             self.client.login()
         self.assertNotIn(response.text, str(caught.exception))
         self.assertFalse(self.client.session.post.call_args.kwargs["allow_redirects"])
+
+    def test_capture_labels(self):
+        classify = self.api["extract_species_tag"]
+        for name, expected in (("Deer", "deer"), ("Whitetail Fawn", "fawn"),
+                               ("Whitetail Doe", "doe"), ("Buck", "buck"),
+                               ("People", "person"), ("Antlerless Deer", "deer")):
+            self.assertEqual(classify({"imageGuid": "a"}, {"a": name}), expected)
+            self.assertEqual(classify({"species": name}, {}), expected)
+            self.assertEqual(classify({"tags": [{"name": name}]}, {}), expected)
+        self.assertEqual(classify({"isDoeScored": True}, {}), "")
+        self.assertEqual(classify({"imageGuid": "a"}, {"a": True}), "")
 
     def test_read_only_poll(self):
         devices = [{"deviceId": i, "name": "Trail", "physicalDeviceIdentifier": str(i),
@@ -163,7 +174,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(data["2"]["latitude"], 12.34)
         self.assertEqual(len(data["2"]["recent_photos"]), 36)
         self.assertEqual(data["2"]["recent_photos"][0]["image_url"], self.url)
-        self.assertTrue(data["2"]["person_hits_count"])
+        self.assertEqual(data["2"]["person_hits_count"], 40)
         for call in session.get.call_args_list + session.post.call_args_list:
             self.assertTrue(call.args[0].startswith("https://app.stealthcamcommand.com/"))
             self.assertFalse(call.kwargs["allow_redirects"])

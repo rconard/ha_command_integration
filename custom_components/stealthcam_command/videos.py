@@ -38,7 +38,7 @@ def _timestamp(item):
 
 
 def _status(item):
-    # Some COMMAND records use the generic HQ photo field even for videos.
+    # Some capture records use the generic HQ photo field even for videos.
     video = item.get("hqVideoStatus")
     return video if video is not None else item.get("hqPhotoStatus")
 
@@ -181,7 +181,7 @@ def sync_videos(client, cameras, root, state_file, now=None):
             if _collect(client, device, guid, path, deadline):
                 continue
         except (OSError, ValueError, requests.RequestException):
-            _LOGGER.warning("COMMAND video retrieval failed, will retry")
+            _LOGGER.warning("Video retrieval failed, will retry")
         queue[key] = item  # Rotate so one slow camera cannot starve other orders.
 
     for device, camera in devices.items():

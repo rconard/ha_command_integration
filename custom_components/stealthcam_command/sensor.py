@@ -1,4 +1,4 @@
-"""Comprehensive Sensor platform for Stealth Cam Command integration."""
+"""Sensor platform for Trail Camera Monitor integration."""
 import datetime
 from typing import Any, Dict, Optional
 
@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import StealthCamDataUpdateCoordinator
+from .coordinator import TrailCameraDataUpdateCoordinator
 
 
 
@@ -24,44 +24,44 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up all Stealth Cam sensors based on a config entry."""
-    coordinator: StealthCamDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    """Set up all trail camera sensors based on a config entry."""
+    coordinator: TrailCameraDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities = []
 
     for pdi, data in coordinator.data.items():
         name = data["name"]
 
-        entities.append(StealthCamBatterySensor(coordinator, name, pdi))
-        entities.append(StealthCamSignalSensor(coordinator, name, pdi))
-        entities.append(StealthCamSDFreeSensor(coordinator, name, pdi))
-        entities.append(StealthCamLastCheckinSensor(coordinator, name, pdi))
-        entities.append(StealthCamLastHitSensor(coordinator, name, pdi))
-        entities.append(StealthCamBuckHitsSensor(coordinator, name, pdi))
-        entities.append(StealthCamDoeHitsSensor(coordinator, name, pdi))
-        entities.append(StealthCamPersonHitsSensor(coordinator, name, pdi))
-        entities.append(StealthCamPeakWindowSensor(coordinator, name, pdi))
-        entities.append(StealthCamLocationSensor(coordinator, name, pdi))
+        entities.append(TrailCameraBatterySensor(coordinator, name, pdi))
+        entities.append(TrailCameraSignalSensor(coordinator, name, pdi))
+        entities.append(TrailCameraSDFreeSensor(coordinator, name, pdi))
+        entities.append(TrailCameraLastCheckinSensor(coordinator, name, pdi))
+        entities.append(TrailCameraLastCaptureSensor(coordinator, name, pdi))
+        entities.append(TrailCameraBuckDetectionsSensor(coordinator, name, pdi))
+        entities.append(TrailCameraDoeDetectionsSensor(coordinator, name, pdi))
+        entities.append(TrailCameraPersonCapturesSensor(coordinator, name, pdi))
+        entities.append(TrailCameraPeakWindowSensor(coordinator, name, pdi))
+        entities.append(TrailCameraLocationSensor(coordinator, name, pdi))
 
         if data.get("temperature") is not None:
-            entities.append(StealthCamTemperatureSensor(coordinator, name, pdi))
+            entities.append(TrailCameraTemperatureSensor(coordinator, name, pdi))
         if data.get("pressure") is not None:
-            entities.append(StealthCamPressureSensor(coordinator, name, pdi))
+            entities.append(TrailCameraPressureSensor(coordinator, name, pdi))
         if data.get("wind_speed") is not None:
-            entities.append(StealthCamWindSensor(coordinator, name, pdi))
+            entities.append(TrailCameraWindSensor(coordinator, name, pdi))
         if data.get("moon_phase"):
-            entities.append(StealthCamMoonPhaseSensor(coordinator, name, pdi))
+            entities.append(TrailCameraMoonPhaseSensor(coordinator, name, pdi))
 
-    entities.append(StealthCamLastCloudSyncSensor(coordinator))
+    entities.append(TrailCameraLastCloudSyncSensor(coordinator))
 
     async_add_entities(entities)
 
 
-class StealthCamBaseEntity(CoordinatorEntity):
-    """Base entity for Stealth Cam."""
+class TrailCameraBaseEntity(CoordinatorEntity):
+    """Base entity for trail camera."""
 
     def __init__(
         self,
-        coordinator: StealthCamDataUpdateCoordinator,
+        coordinator: TrailCameraDataUpdateCoordinator,
         camera_name: str,
         pdi: str,
     ) -> None:
@@ -80,14 +80,14 @@ class StealthCamBaseEntity(CoordinatorEntity):
         """Return device information."""
         return DeviceInfo(
             identifiers={(DOMAIN, f"{self.coordinator.entry.entry_id}_{self.pdi}")},
-            name=f"Stealth Cam {self.camera_name}",
-            manufacturer=self.camera_data.get("manufacturer", "Stealth Cam"),
-            model=self.camera_data.get("model", "CONNECT MAX 2"),
+            name=self.camera_name,
+            manufacturer=self.camera_data.get("manufacturer"),
+            model=self.camera_data.get("model"),
             sw_version=self.camera_data.get("firmware_version"),
         )
 
 
-class StealthCamBatterySensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraBatterySensor(TrailCameraBaseEntity, SensorEntity):
     """Battery percentage sensor."""
     _attr_device_class = SensorDeviceClass.BATTERY
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -111,7 +111,7 @@ class StealthCamBatterySensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamSignalSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraSignalSensor(TrailCameraBaseEntity, SensorEntity):
     """Cellular signal rating sensor."""
     _attr_icon = "mdi:signal-cellular-3"
 
@@ -132,7 +132,7 @@ class StealthCamSignalSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamSDFreeSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraSDFreeSensor(TrailCameraBaseEntity, SensorEntity):
     """SD storage free space percentage sensor."""
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_icon = "mdi:sd"
@@ -147,7 +147,7 @@ class StealthCamSDFreeSensor(StealthCamBaseEntity, SensorEntity):
         return self.camera_data.get("sd_card_free_space")
 
 
-class StealthCamLastCheckinSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraLastCheckinSensor(TrailCameraBaseEntity, SensorEntity):
     """Cellular check-in timestamp sensor."""
     _attr_icon = "mdi:cloud-check-outline"
 
@@ -166,14 +166,14 @@ class StealthCamLastCheckinSensor(StealthCamBaseEntity, SensorEntity):
         return "Unknown"
 
 
-class StealthCamLastHitSensor(StealthCamBaseEntity, SensorEntity):
-    """Last positive animal detection hit sensor."""
-    _attr_icon = "mdi:target-account"
+class TrailCameraLastCaptureSensor(TrailCameraBaseEntity, SensorEntity):
+    """Time of the most recent capture, regardless of tag."""
+    _attr_icon = "mdi:camera-clock"
 
     def __init__(self, coordinator, camera_name: str, pdi: str) -> None:
         super().__init__(coordinator, camera_name, pdi)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_last_hit"
-        self._attr_name = f"{camera_name} Last Animal Hit"
+        self._attr_name = f"{camera_name} Last Capture"
 
     @property
     def native_value(self) -> str:
@@ -184,12 +184,12 @@ class StealthCamLastHitSensor(StealthCamBaseEntity, SensorEntity):
                 return dt.strftime("%b %-d, %-I:%M %p")
             except Exception:
                 return str(last_hit)[:16]
-        return "No recent hit"
+        return "No recent capture"
 
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
         return {
-            # All-time movement & species
+            # Activity and tags in the available history
             "total_analyzed_captures": self.camera_data.get("total_analyzed_captures", 0),
             "buck_hits_count": self.camera_data.get("buck_hits_count", 0),
             "doe_hits_count": self.camera_data.get("doe_hits_count", 0),
@@ -217,15 +217,15 @@ class StealthCamLastHitSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamBuckHitsSensor(StealthCamBaseEntity, SensorEntity):
-    """Verified buck detection hits sensor (deduplicated consecutive photos)."""
+class TrailCameraBuckDetectionsSensor(TrailCameraBaseEntity, SensorEntity):
+    """Consecutive captures tagged as buck count as one detection."""
     _attr_icon = "mdi:deer"
-    _attr_native_unit_of_measurement = "bucks"
+    _attr_native_unit_of_measurement = "detections"
 
     def __init__(self, coordinator, camera_name: str, pdi: str) -> None:
         super().__init__(coordinator, camera_name, pdi)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_buck_hits"
-        self._attr_name = f"{camera_name} Positive Buck Hits"
+        self._attr_name = f"{camera_name} Buck Detections"
 
     @property
     def native_value(self) -> int:
@@ -240,15 +240,15 @@ class StealthCamBuckHitsSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamDoeHitsSensor(StealthCamBaseEntity, SensorEntity):
-    """Verified doe detection hits sensor (deduplicated consecutive photos)."""
+class TrailCameraDoeDetectionsSensor(TrailCameraBaseEntity, SensorEntity):
+    """Consecutive captures tagged as doe count as one detection."""
     _attr_icon = "mdi:deer"
-    _attr_native_unit_of_measurement = "does"
+    _attr_native_unit_of_measurement = "detections"
 
     def __init__(self, coordinator, camera_name: str, pdi: str) -> None:
         super().__init__(coordinator, camera_name, pdi)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_doe_hits"
-        self._attr_name = f"{camera_name} Verified Doe Hits"
+        self._attr_name = f"{camera_name} Doe Detections"
 
     @property
     def native_value(self) -> int:
@@ -263,29 +263,29 @@ class StealthCamDoeHitsSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamPersonHitsSensor(StealthCamBaseEntity, SensorEntity):
-    """Human activity detections sensor."""
-    _attr_icon = "mdi:account-alert"
-    _attr_native_unit_of_measurement = "people"
+class TrailCameraPersonCapturesSensor(TrailCameraBaseEntity, SensorEntity):
+    """Number of captures tagged as containing a person."""
+    _attr_icon = "mdi:account-outline"
+    _attr_native_unit_of_measurement = "captures"
 
     def __init__(self, coordinator, camera_name: str, pdi: str) -> None:
         super().__init__(coordinator, camera_name, pdi)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_person_hits"
-        self._attr_name = f"{camera_name} Human Activity Detections"
+        self._attr_name = f"{camera_name} Person-Tagged Captures"
 
     @property
     def native_value(self) -> int:
         return self.camera_data.get("person_hits_count", 0)
 
 
-class StealthCamPeakWindowSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraPeakWindowSensor(TrailCameraBaseEntity, SensorEntity):
     """Peak movement window sensor."""
     _attr_icon = "mdi:chart-bell-curve"
 
     def __init__(self, coordinator, camera_name: str, pdi: str) -> None:
         super().__init__(coordinator, camera_name, pdi)
         self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_peak_window"
-        self._attr_name = f"{camera_name} Peak Movement Window"
+        self._attr_name = f"{camera_name} Peak Capture Window"
 
     @property
     def native_value(self) -> str:
@@ -301,9 +301,9 @@ class StealthCamPeakWindowSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamLocationSensor(StealthCamBaseEntity, SensorEntity):
-    """Stand GPS coordinates and heading sensor."""
-    _attr_icon = "mdi:crosshairs-gps"
+class TrailCameraLocationSensor(TrailCameraBaseEntity, SensorEntity):
+    """Camera GPS coordinates and heading sensor."""
+    _attr_icon = "mdi:map-marker-outline"
 
     def __init__(self, coordinator, camera_name: str, pdi: str) -> None:
         super().__init__(coordinator, camera_name, pdi)
@@ -328,7 +328,7 @@ class StealthCamLocationSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamTemperatureSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraTemperatureSensor(TrailCameraBaseEntity, SensorEntity):
     """Field ambient temperature sensor."""
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -345,7 +345,7 @@ class StealthCamTemperatureSensor(StealthCamBaseEntity, SensorEntity):
         return round(float(val), 1) if val is not None else None
 
 
-class StealthCamPressureSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraPressureSensor(TrailCameraBaseEntity, SensorEntity):
     """Barometric pressure sensor."""
     _attr_device_class = SensorDeviceClass.ATMOSPHERIC_PRESSURE
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -368,7 +368,7 @@ class StealthCamPressureSensor(StealthCamBaseEntity, SensorEntity):
         }
 
 
-class StealthCamWindSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraWindSensor(TrailCameraBaseEntity, SensorEntity):
     """Field wind speed and direction sensor."""
     _attr_icon = "mdi:weather-windy"
 
@@ -386,7 +386,7 @@ class StealthCamWindSensor(StealthCamBaseEntity, SensorEntity):
         return "Calm"
 
 
-class StealthCamMoonPhaseSensor(StealthCamBaseEntity, SensorEntity):
+class TrailCameraMoonPhaseSensor(TrailCameraBaseEntity, SensorEntity):
     """Moon phase sensor."""
     _attr_icon = "mdi:moon-waning-crescent"
 
@@ -400,11 +400,11 @@ class StealthCamMoonPhaseSensor(StealthCamBaseEntity, SensorEntity):
         return self.camera_data.get("moon_phase")
 
 
-class StealthCamLastCloudSyncSensor(CoordinatorEntity, SensorEntity):
-    """Timestamp of last successful Home Assistant sync with Stealth Cam cloud."""
+class TrailCameraLastCloudSyncSensor(CoordinatorEntity, SensorEntity):
+    """Timestamp of last successful Home Assistant sync with the camera service."""
 
     _attr_icon = "mdi:sync"
-    _attr_name = "StealthCam Last Cloud Sync"
+    _attr_name = "Trail Camera Last Cloud Sync"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
     def __init__(self, coordinator):

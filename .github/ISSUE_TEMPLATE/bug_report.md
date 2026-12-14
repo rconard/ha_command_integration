@@ -9,7 +9,7 @@ labels: bug
 A clear and concise description of what the bug is.
 
 **Camera Model(s)**
-e.g., Connect Max 2, Command Pro
+List the affected models without serial numbers.
 
 **Home Assistant Version**
 e.g., 2024.9.4

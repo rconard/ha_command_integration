@@ -1,4 +1,4 @@
-"""Constants for Stealth Cam Command integration."""
+"""Constants for Trail Camera Monitor integration."""
 
 DOMAIN = "stealthcam_command"
 CONF_EMAIL = "email"

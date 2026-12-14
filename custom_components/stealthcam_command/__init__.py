@@ -1,17 +1,17 @@
-"""The Stealth Cam Command integration."""
+"""The Trail Camera Monitor integration."""
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.const import Platform
 
 from .const import DOMAIN
-from .coordinator import StealthCamDataUpdateCoordinator
+from .coordinator import TrailCameraDataUpdateCoordinator
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.CAMERA]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Stealth Cam Command from a config entry."""
-    coordinator = StealthCamDataUpdateCoordinator(hass, entry)
+    """Set up Trail Camera Monitor from a config entry."""
+    coordinator = TrailCameraDataUpdateCoordinator(hass, entry)
     entry.async_on_unload(coordinator.client.session.close)
     await coordinator.async_config_entry_first_refresh()
 

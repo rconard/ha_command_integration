@@ -1,5 +1,5 @@
 {
-  "name": "Stealth Cam Command",
+  "name": "Trail Camera Monitor",
   "render_readme": true,
   "homeassistant": "2024.1.0"
 }

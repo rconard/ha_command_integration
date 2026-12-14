@@ -1,4 +1,4 @@
-"""Offline mobile-order tracking with a synthetic COMMAND feed."""
+"""Offline mobile-order tracking with a synthetic camera feed."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import runpy
