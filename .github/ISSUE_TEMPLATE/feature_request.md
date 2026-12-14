@@ -3,7 +3,6 @@ name: Feature Request
 about: Suggest an idea or enhancement for Stealth Cam Command
 title: '[FEATURE] '
 labels: enhancement
-assignees: Malklor
 ---
 
 **Is your feature request related to a problem? Please describe.**
@@ -17,3 +16,5 @@ A clear and concise description of any alternative solutions or features you've 
 
 **Additional context**
 Add any other context, screenshots, or API examples here.
+
+Remove all credentials, signed media links, coordinates, camera IDs and personal images before posting.

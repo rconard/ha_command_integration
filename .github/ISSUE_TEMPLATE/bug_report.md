@@ -3,7 +3,6 @@ name: Bug Report
 about: Create a report to help us improve the integration
 title: '[BUG] '
 labels: bug
-assignees: Malklor
 ---
 
 **Describe the bug**
@@ -28,4 +27,6 @@ Steps to reproduce the behavior:
 A clear and concise description of what you expected to happen.
 
 **Logs & Diagnostics**
-If applicable, add relevant Home Assistant logs from `Settings -> System -> Logs`.
+Only share redacted logs from `Settings -> System -> Logs`.
+
+Remove all credentials, signed media links, coordinates, camera IDs and personal images before posting.

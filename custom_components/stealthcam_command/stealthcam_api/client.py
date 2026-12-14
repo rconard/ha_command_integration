@@ -2,9 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import datetime
-import json
+from collections import Counter
 import logging
-import os
 import time
 from typing import Any, Dict, List, Optional
 import requests
@@ -204,7 +203,9 @@ def extract_video_info(c: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     is_video = bool(
-        cap_type in ("AnimatedThumbnails", "CameraVideo", "Video")
+        cap_type.lower() in ("animatedthumbnails", "cameravideo", "video")
+        or c.get("isVideo")
+        or full_fn.lower().endswith((".mp4", ".mov", ".avi"))
         or full_fn.upper().endswith("_V.JPG")
         or ext in ("MP4", "MOV", "AVI")
         or len(img_urls) > 1
@@ -230,18 +231,19 @@ class StealthCamClient:
         self,
         email: str,
         password: str,
-        base_url: str = BASE_URL_US,
         timeout: int = 20,
     ):
         """Initialize the Stealth Cam client."""
         self.email = email
         self.password = password
-        self.base_url = base_url.rstrip("/")
+        self.base_url = BASE_URL_US
         self.timeout = timeout
         self.access_token: Optional[str] = None
         self.token_expiry_unix: Optional[int] = None
         self.user_id: Optional[int] = None
+        self.capture_page = []
         self.session = requests.Session()
+        self.session.trust_env = False
         self.session.headers.update({
             "User-Agent": DEFAULT_USER_AGENT,
             "Content-Type": "application/json",
@@ -256,10 +258,10 @@ class StealthCamClient:
             "useAuthCookie": False,
         }
         try:
-            res = self.session.post(url, json=payload, timeout=self.timeout)
+            res = self.session.post(url, json=payload, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
                 raise StealthCamAuthError(
-                    f"Login failed (HTTP {res.status_code}): {res.text}"
+                    f"Login failed (HTTP {res.status_code})"
                 )
             data = res.json()
             self.access_token = data.get("accessToken")
@@ -271,10 +273,9 @@ class StealthCamClient:
             self.session.headers.update({
                 "Authorization": f"Bearer {self.access_token}"
             })
-            _LOGGER.debug("Successfully authenticated as %s", self.email)
             return data
-        except requests.RequestException as ex:
-            raise StealthCamAuthError(f"Network error during login: {ex}") from ex
+        except requests.RequestException:
+            raise StealthCamAuthError("Network error during login") from None
 
     def ensure_auth(self) -> None:
         """Ensure token is valid or re-login if expired."""
@@ -290,14 +291,14 @@ class StealthCamClient:
         self.ensure_auth()
         url = f"{self.base_url}/api/v1/device-management/devices"
         try:
-            res = self.session.get(url, timeout=self.timeout)
+            res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
                 raise StealthCamAPIError(
-                    f"Failed to fetch devices (HTTP {res.status_code}): {res.text}"
+                    f"Failed to fetch devices (HTTP {res.status_code})"
                 )
             return res.json()
-        except requests.RequestException as ex:
-            raise StealthCamAPIError(f"Network error fetching devices: {ex}") from ex
+        except requests.RequestException:
+            raise StealthCamAPIError("Network error fetching devices") from None
 
     def get_device_statuses(
         self, physical_device_identifiers: List[str]
@@ -311,86 +312,52 @@ class StealthCamClient:
         )
         url = f"{self.base_url}/api/v4/device-management/devices/status?{query_str}"
         try:
-            res = self.session.get(url, timeout=self.timeout)
+            res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
                 raise StealthCamAPIError(
-                    f"Failed to fetch device statuses (HTTP {res.status_code}): {res.text}"
+                    f"Failed to fetch device statuses (HTTP {res.status_code})"
                 )
             data = res.json()
             return data.get("cameraStatuses", [])
-        except requests.RequestException as ex:
-            raise StealthCamAPIError(f"Network error fetching statuses: {ex}") from ex
+        except requests.RequestException:
+            raise StealthCamAPIError("Network error fetching statuses") from None
 
     def get_latest_images(self) -> List[Dict[str, Any]]:
         """Retrieve latest captured photos with environmental data for all cameras."""
         self.ensure_auth()
         url = f"{self.base_url}/api/v3/file-manager/images/latest"
         try:
-            res = self.session.get(url, timeout=self.timeout)
+            res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
                 raise StealthCamAPIError(
-                    f"Failed to fetch latest images (HTTP {res.status_code}): {res.text}"
+                    f"Failed to fetch latest images (HTTP {res.status_code})"
                 )
             data = res.json()
             return data if isinstance(data, list) else []
-        except requests.RequestException as ex:
-            raise StealthCamAPIError(f"Network error fetching latest images: {ex}") from ex
+        except requests.RequestException:
+            raise StealthCamAPIError("Network error fetching latest images") from None
 
-    def get_recent_captures(self, limit: int = 600) -> List[Dict[str, Any]]:
+    def get_recent_captures(self, limit: int = 600, *, offset: int = 0) -> List[Dict[str, Any]]:
         """Fetch historical batch of photo captures across all cameras for statistical modeling."""
         self.ensure_auth()
         url = f"{self.base_url}/api/v6/file-manager/images"
-        payload = {"takeCount": limit, "skipCount": 0}
+        payload = {"takeCount": limit, "skipCount": offset}
         try:
-            res = self.session.post(url, json=payload, timeout=self.timeout)
+            res = self.session.post(url, json=payload, timeout=self.timeout, allow_redirects=False)
             if res.status_code == 200:
                 data = res.json()
                 return data.get("images", [])
-            return []
-        except Exception as ex:
-            _LOGGER.warning("Failed fetching recent captures: %s", ex)
-            return []
+            raise StealthCamAPIError(f"Failed to fetch recent images (HTTP {res.status_code})")
+        except requests.RequestException:
+            raise StealthCamAPIError("Unable to fetch recent images") from None
 
-    def request_hd_photo(self, image_guid: str, device_id: Optional[int] = None, cancel: bool = False) -> bool:
-        """Request (or cancel) full-resolution HQ/HD photo or video upload for a specific capture."""
-        self.ensure_auth()
-        action = "cancel" if cancel else "request"
-        endpoints = []
-        if device_id:
-            endpoints.append(f"{self.base_url}/api/v1/file-manager/images/{image_guid}/{device_id}/hq/{action}")
-        endpoints.append(f"{self.base_url}/api/v1/file-manager/images/{image_guid}/hq/{action}")
-
-        for url in endpoints:
-            try:
-                res = self.session.patch(url, timeout=self.timeout)
-                if res.status_code in (200, 201, 204):
-                    _LOGGER.info("Successfully sent HQ %s for GUID %s (device %s)", action, image_guid, device_id)
-                    return True
-                if res.status_code == 400 and ("HqImageAlreadyRequested" in res.text or "HqVideoAlreadyRequested" in res.text):
-                    _LOGGER.info("HQ media already requested for GUID %s", image_guid)
-                    return True
-                if res.status_code == 400 and "HqVideoSubscriptionLimit" in res.text:
-                    _LOGGER.warning("HQ video subscription limit reached for GUID %s (device %s)", image_guid, device_id)
-                    return False
-            except Exception as ex:
-                _LOGGER.warning("Attempt to %s HQ photo via %s failed: %s", action, url, ex)
-        return False
-
-    def get_image_details(self, image_guid: str, device_id: Optional[int] = None) -> Dict[str, Any]:
-        """Fetch full V3 image metadata (temp, wind, pressure, moon phase, bounding boxes, HQ status)."""
-        self.ensure_auth()
-        urls = []
-        if device_id:
-            urls.append(f"{self.base_url}/api/v3/file-manager/images/{image_guid}/{device_id}")
-        urls.append(f"{self.base_url}/api/v3/file-manager/images/{image_guid}")
-        for url in urls:
-            try:
-                res = self.session.get(url, timeout=self.timeout)
-                if res.status_code == 200:
-                    return res.json()
-            except Exception as ex:
-                _LOGGER.debug("Failed fetching v3 image details for %s: %s", image_guid, ex)
-        return {}
+    def history_page(self, offset, limit):
+        """History outages should not prevent checking already known orders."""
+        try:
+            return self.get_recent_captures(limit=limit, offset=offset)
+        except StealthCamAPIError:
+            _LOGGER.warning("Older COMMAND metadata unavailable")
+            return None
 
     def fetch_cloud_tags(self) -> Dict[str, str]:
         """Fetch all species tags from the Command Cloud and map image GUIDs to tag names."""
@@ -398,7 +365,7 @@ class StealthCamClient:
         tag_map: Dict[str, str] = {}
         try:
             url = f"{self.base_url}/api/v1/file-manager/tags"
-            res = self.session.get(url, timeout=self.timeout)
+            res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             if res.status_code != 200:
                 return tag_map
             tags = res.json()
@@ -412,11 +379,12 @@ class StealthCamClient:
                         f"{self.base_url}/api/v6/file-manager/images",
                         json=p,
                         timeout=self.timeout,
+                        allow_redirects=False,
                     )
                     if r.status_code == 200:
                         return tag_name, r.json().get("images", [])
-                except Exception as ex:
-                    _LOGGER.debug("Error fetching tag %s: %s", tag_name, ex)
+                except requests.RequestException:
+                    _LOGGER.debug("Tag query unavailable")
                 return tag_name, []
 
             with ThreadPoolExecutor(max_workers=8) as executor:
@@ -426,52 +394,47 @@ class StealthCamClient:
                         guid = img.get("imageGuid") or img.get("guid")
                         if guid:
                             tag_map[guid] = tag_name
-        except Exception as ex:
-            _LOGGER.warning("Failed to fetch cloud tags: %s", ex)
+        except requests.RequestException:
+            _LOGGER.warning("Cloud tags unavailable")
         return tag_map
 
-    def get_full_camera_data(self, tagged_bucks: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    def get_full_camera_data(self) -> Dict[str, Dict[str, Any]]:
         """Fetch unified dictionary of all cameras with status, latest photo, weather, GPS, and stats."""
         devices = self.get_devices()
         pdis = [d["physicalDeviceIdentifier"] for d in devices if "physicalDeviceIdentifier" in d]
         statuses = self.get_device_statuses(pdis)
         latest_images = self.get_latest_images()
         recent_captures = self.get_recent_captures(limit=600)
+        self.capture_page = recent_captures
         cloud_tags = self.fetch_cloud_tags()
 
         status_map = {s["physicalDeviceIdentifier"]: s for s in statuses}
-        image_map = {img["deviceName"]: img for img in latest_images if "deviceName" in img}
+        name_counts = Counter(dev.get("name") for dev in devices)
+        images_by_id = {img["deviceId"]: img for img in latest_images if img.get("deviceId") is not None}
+        images_by_name = {
+            img["deviceName"]: img for img in latest_images
+            if img.get("deviceName") and img.get("deviceId") is None
+        }
 
         # Index captures by deviceId
         captures_by_dev: Dict[int, List[Dict[str, Any]]] = {}
         for cap in recent_captures:
             dev_id = cap.get("deviceId")
-            if dev_id:
+            if dev_id is not None:
                 captures_by_dev.setdefault(dev_id, []).append(cap)
 
-        active_tags = dict(cloud_tags)
-        if tagged_bucks is not None:
-            active_tags.update(tagged_bucks)
-        else:
-            tagged_file = "/config/stealthcam_tagged_bucks.json"
-            if not os.path.exists(tagged_file):
-                tagged_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tagged_bucks.json")
-            if not os.path.exists(tagged_file):
-                tagged_file = os.path.abspath("tagged_bucks.json")
-            if os.path.exists(tagged_file):
-                try:
-                    with open(tagged_file) as tf:
-                        active_tags.update(json.load(tf))
-                except Exception:
-                    pass
-
+        active_tags = cloud_tags
         result = {}
         for dev in devices:
             pdi = dev.get("physicalDeviceIdentifier")
             name = dev.get("name", "Unknown")
             dev_id = dev.get("deviceId")
             status = status_map.get(pdi, {})
-            latest_img = image_map.get(name, {})
+            if not pdi or pdi in result:
+                raise StealthCamAPIError("Missing or duplicate physical camera identifier")
+            latest_img = images_by_id.get(dev_id, {})
+            if not latest_img and name_counts[name] == 1:
+                latest_img = images_by_name.get(name, {})
             dev_captures = captures_by_dev.get(dev_id, [])
 
             # Determine last positive hit / detection timestamp
@@ -503,9 +466,6 @@ class StealthCamClient:
             if dev_captures:
                 last_hit_dt = dev_captures[0].get("createdDateTime") or dev_captures[0].get("uploadedTime")
 
-            buck_sightings: List[Dict[str, Any]] = []
-            current_buck_sighting: Optional[Dict[str, Any]] = None
-
             prev_tag: Optional[str] = None
             for c in dev_captures:
                 v_info = extract_video_info(c)
@@ -522,27 +482,6 @@ class StealthCamClient:
                     raw_buck_photos_count += 1
                     if is_new_consecutive_run:
                         buck_hits_count += 1
-                        first_guid = c.get("imageGuid") or c.get("guid") or ""
-                        rot = dev.get("rotateAngle")
-                        current_buck_sighting = {
-                            "sighting_id": f"{dev_id}_{first_guid}",
-                            "camera_name": name,
-                            "device_id": dev_id,
-                            "pdi": pdi,
-                            "latitude": dev.get("latitude"),
-                            "longitude": dev.get("longitude"),
-                            "heading": f"{degrees_to_cardinal(rot)} ({rot}°)" if rot is not None else "Unknown",
-                            "hero_guid": first_guid,
-                            "created_at": c.get("createdDateTime") or c.get("uploadedTime"),
-                            "captures": [c],
-                            "guids": [first_guid] if first_guid else [],
-                        }
-                        buck_sightings.append(current_buck_sighting)
-                    elif current_buck_sighting is not None:
-                        current_buck_sighting["captures"].append(c)
-                        g = c.get("imageGuid") or c.get("guid")
-                        if g:
-                            current_buck_sighting["guids"].append(g)
                 elif is_doe:
                     raw_doe_photos_count += 1
                     if is_new_consecutive_run:
@@ -635,7 +574,7 @@ class StealthCamClient:
                 img_urls = c.get("imageUrls") or []
                 thumb_urls = c.get("thumbnailUrls") or []
                 cdt = c.get("createdDateTime") or c.get("uploadedTime")
-                guid = c.get("imageGuid")
+                guid = c.get("imageGuid") or c.get("guid")
                 tag = extract_species_tag(c, active_tags)
                 is_buck = (tag == "buck")
                 is_doe = (tag == "doe")
@@ -654,11 +593,13 @@ class StealthCamClient:
                     except Exception:
                         time_str = str(cdt)[:16]
                 p_data = {
-                    "image_url": hd_url if (is_hd and hd_url and not v_info["is_video"]) else (img_urls[0] if img_urls else None),
-                    "thumb_url": thumb_urls[0] if thumb_urls else (img_urls[0] if img_urls else None),
+                    "image_url": hd_url if (is_hd and hd_url and not v_info["is_video"]) else (img_urls[0] if img_urls else c.get("imageUrl")),
+                    "thumb_url": thumb_urls[0] if thumb_urls else c.get("thumbnailUrl"),
                     "time_str": time_str,
                     "created_at": cdt,
                     "device_id": dev_id,
+                    "hq_video_status": c.get("hqVideoStatus"),
+                    "standard_url": img_urls[0] if img_urls else c.get("imageUrl"),
                     "hq_photo_status": c.get("hqPhotoStatus", "NotRequested"),
                     "tag": tag,
                     "is_buck": is_buck,
@@ -690,7 +631,7 @@ class StealthCamClient:
             latest_v_info = extract_video_info(latest_img)
             latest_buck_score = extract_buck_score(latest_img)
 
-            result[name] = {
+            result[pdi] = {
                 "id": dev_id,
                 "name": name,
                 "pdi": pdi,
@@ -713,8 +654,11 @@ class StealthCamClient:
                 "firmware_version": status.get("firmwareVersion", "Unknown"),
                 # Photo, Video & Environmental Telemetry
                 "latest_image_url": latest_hd_url if (latest_is_hd and latest_hd_url and not latest_v_info["is_video"]) else latest_img.get("imageUrl"),
-                "latest_thumb_url": latest_img.get("thumbnailUrl"),
-                "latest_image_guid": latest_img.get("imageGuid"),
+                "latest_thumb_url": next(iter(latest_v_info["thumb_frame_urls"]), None),
+                "latest_standard_url": latest_img.get("imageUrl"),
+                "latest_hq_video_status": latest_img.get("hqVideoStatus"),
+                "latest_hq_photo_status": latest_img.get("hqPhotoStatus"),
+                "latest_image_guid": latest_img.get("imageGuid") or latest_img.get("guid"),
                 "latest_buck_score": latest_buck_score,
                 "latest_is_hd": latest_is_hd,
                 "latest_hd_image_url": latest_hd_url,
@@ -756,7 +700,6 @@ class StealthCamClient:
                 "peak_window_24h": peak_window_24h,
                 "recent_photos": recent_photos,
                 "buck_photos": buck_photos,
-                "buck_sightings": buck_sightings,
                 "doe_photos": doe_photos,
                 "person_photos": person_photos,
             }

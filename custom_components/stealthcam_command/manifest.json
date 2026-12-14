@@ -1,12 +1,11 @@
 {
   "domain": "stealthcam_command",
   "name": "Stealth Cam Command",
-  "codeowners": ["@Malklor"],
+  "codeowners": ["@rconard"],
   "config_flow": true,
-  "documentation": "https://github.com/Malklor/ha_command_integration",
+  "documentation": "https://github.com/rconard/ha_command_integration",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/Malklor/ha_command_integration/issues",
   "requirements": [],
-  "version": "1.4.2"
+  "version": "1.5.0"
 }

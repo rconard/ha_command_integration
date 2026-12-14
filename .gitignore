@@ -54,3 +54,8 @@ fix_photo_reels.py
 .vscode/
 *.swp
 .DS_Store
+
+# Local COMMAND state and media
+stealthcam_videos_*.json
+*.mp4
+*.jpeg

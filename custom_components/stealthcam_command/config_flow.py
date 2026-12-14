@@ -4,21 +4,18 @@ from typing import Any, Dict, Optional
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import callback
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers import selector
 
-try:
-    from .stealthcam_api.client import StealthCamClient, StealthCamAuthError
-except ImportError:
-    from stealthcam_api.client import StealthCamClient, StealthCamAuthError
-from .const import DOMAIN, CONF_EMAIL, CONF_PASSWORD, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+from .stealthcam_api.client import StealthCamClient, StealthCamAuthError
+from .const import DOMAIN, CONF_EMAIL, CONF_PASSWORD
 
 _LOGGER = logging.getLogger(__name__)
 
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_EMAIL): cv.string,
-        vol.Required(CONF_PASSWORD): cv.string,
+        vol.Required(CONF_PASSWORD): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
     }
 )
 
@@ -43,12 +40,14 @@ class StealthCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except StealthCamAuthError:
                 errors["base"] = "invalid_auth"
             except Exception:
-                _LOGGER.exception("Unexpected exception during Stealth Cam login")
+                _LOGGER.error("Unable to connect to COMMAND")
                 errors["base"] = "cannot_connect"
             else:
                 await self.async_set_unique_id(email.lower())
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(title=f"Stealth Cam ({email})", data=user_input)
+            finally:
+                client.session.close()
 
         return self.async_show_form(
             step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
