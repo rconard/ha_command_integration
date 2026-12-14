@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 import shutil
@@ -235,7 +236,8 @@ def _files(folder):
 class Archive:
     """The index maps stable cloud identities to immutable relative paths."""
 
-    def __init__(self, root, db, client, cameras, workers):
+    def __init__(self, root, db, client, cameras, workers, analysis=None):
+        self.analysis = analysis
         self.workers = workers
         self.root = root
         self.db = db
@@ -347,6 +349,19 @@ class Archive:
                 )
         self.db.commit()
 
+    def _mark_ready(self, key, doc):
+        if not self.analysis:
+            return
+        from .analysis.ledger import ready
+        self.db.execute("SAVEPOINT optional_analysis")
+        try:
+            ready(self.db, self.analysis, key, self.devices[key[0]][0], doc)
+        except (sqlite3.Error, KeyError, TypeError, AttributeError, ValueError, OverflowError):
+            self.db.execute("ROLLBACK TO optional_analysis")
+            logging.getLogger(__name__).warning("Could not index capture for optional analysis")
+        finally:
+            self.db.execute("RELEASE optional_analysis")
+
     def process(self, key, deadline):
         folder = self.folder(key)
         doc = _read(folder)
@@ -396,30 +411,43 @@ class Archive:
                         (pending, time.time(), images, "preview.gif" in doc["files"],
                          "video.mp4" in doc["files"], bool(doc.get("detail")),
                          bool(unsupported), len(doc["missing"]), *key))
+        self._mark_ready(key, doc)
         self.db.commit()
 
     def run(self, deadline):
+        if not self.devices:
+            return
         for _, camera in self.devices.values():
             for clip in camera.get("saved_videos", []):
                 self.db.execute("UPDATE captures SET pending=1,attempted=0 WHERE device=? AND guid=?",
                                 (str(camera["id"]), clip["guid"]))
         self.db.commit()
-        # New observations first, then round-robin retries, including after restart.
-        # Prioritize new captures even while a large historical import is running.
-        queued = self.db.execute("""SELECT device,guid FROM captures WHERE pending=1
-                                    ORDER BY attempted, rowid LIMIT 1200""").fetchall()
-        waiting = set(queued)
-        current = [key for row in self.client.capture_page
-                   if (key := _identity(row)) and key in waiting and key in self.paths]
-        jobs = 0
-        for key in dict.fromkeys([*current[:10], *queued]):
+        # Leave missing cameras' work intact without letting it consume this poll.
+        placeholders = ",".join("?" for _ in self.devices)
+        queued = self.db.execute(
+            f"""SELECT device,guid FROM captures
+                WHERE pending=1 AND device IN ({placeholders})
+                ORDER BY attempted, rowid LIMIT 60""",
+            tuple(self.devices),
+        ).fetchall()
+        if not queued:
+            return
+        # Look up new feed captures independently of the bounded history queue.
+        # Failed transfers get their next turn in attempted order like any retry.
+        current = []
+        for row in self.client.capture_page:
+            key = _identity(row)
+            if key and key[0] in self.devices and key in self.paths and self.db.execute(
+                "SELECT 1 FROM captures WHERE device=? AND guid=? AND pending=1 AND attempted=0",
+                key,
+            ).fetchone():
+                current.append(key)
+                if len(current) == 10:
+                    break
+        for key in list(dict.fromkeys([*current, *queued]))[:60]:
             if time.monotonic() >= deadline:
                 break
-            if key[0] in self.devices:
-                self.process(key, deadline)
-                jobs += 1
-                if jobs >= 60:
-                    break
+            self.process(key, deadline)
 
     def publish(self):
         for device, (_, camera) in self.devices.items():
@@ -467,7 +495,7 @@ class Archive:
                         event["preferred_file"] = record["preferred_file"]
 
 
-def sync_archive(client, cameras, root, state_file):
+def sync_archive(client, cameras, root, state_file, analysis=None):
     root = Path(root)
     if root.is_symlink() or root.parent.is_symlink():
         raise OSError("Invalid archive directory")
@@ -477,7 +505,7 @@ def sync_archive(client, cameras, root, state_file):
     if any(Path(str(index) + suffix).is_symlink() for suffix in ("", "-journal", "-shm", "-wal")):
         raise OSError("Invalid archive index")
     with closing(sqlite3.connect(index)) as db, ThreadPoolExecutor(max_workers=4) as workers:
-        archive = Archive(root, db, client, cameras, workers)
+        archive = Archive(root, db, client, cameras, workers, analysis)
         archive.catalog()
         sync_videos(client, cameras, root, state_file, archive=archive)
         archive.run(time.monotonic() + 35)

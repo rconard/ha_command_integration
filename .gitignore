@@ -55,3 +55,8 @@ fix_photo_reels.py
 stealthcam_videos_*.json
 *.mp4
 *.jpeg
+*.gif
+*.sqlite*
+metadata.json
+analysis.json
+gemini.json

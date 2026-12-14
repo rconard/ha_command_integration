@@ -274,23 +274,26 @@ class TrailCameraClient:
         }
         try:
             res = self.session.post(url, json=payload, timeout=self.timeout, allow_redirects=False)
+            if res.status_code in (401, 403):
+                raise TrailCameraAuthError("Camera login rejected")
             if res.status_code != 200:
-                raise TrailCameraAuthError(
-                    f"Login failed (HTTP {res.status_code})"
-                )
+                raise TrailCameraAPIError(f"Login unavailable (HTTP {res.status_code})")
             data = res.json()
+            if not isinstance(data, dict):
+                raise TrailCameraAPIError("Invalid camera login response")
             self.access_token = data.get("accessToken")
             self.token_expiry_unix = data.get("expiredUnixTime")
             self.user_id = data.get("userId")
-            if not self.access_token:
-                raise TrailCameraAuthError("No accessToken returned in login response")
+            if not isinstance(self.access_token, str) or not self.access_token:
+                self.access_token = None
+                raise TrailCameraAPIError("No accessToken returned in login response")
 
             self.session.headers.update({
                 "Authorization": f"Bearer {self.access_token}"
             })
             return data
         except requests.RequestException:
-            raise TrailCameraAuthError("Network error during login") from None
+            raise TrailCameraAPIError("Network error during login") from None
 
     def ensure_auth(self) -> None:
         """Ensure token is valid or re-login if expired."""
@@ -307,6 +310,11 @@ class TrailCameraClient:
         url = f"{self.base_url}/api/v1/device-management/devices"
         try:
             res = self.session.get(url, timeout=self.timeout, allow_redirects=False)
+            if res.status_code in (401, 403):
+                # Reauthenticate on the next poll. Only a rejected *login* means
+                # that the user needs to update their saved password.
+                self.access_token = None
+                self.session.headers.pop("Authorization", None)
             if res.status_code != 200:
                 raise TrailCameraAPIError(
                     f"Failed to fetch devices (HTTP {res.status_code})"

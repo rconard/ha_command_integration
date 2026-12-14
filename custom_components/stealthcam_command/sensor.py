@@ -1,5 +1,6 @@
 """Sensor platform for Trail Camera Monitor integration."""
 import datetime
+from importlib import import_module
 import math
 from typing import Any, Dict, Optional
 
@@ -16,8 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import TrailCameraDataUpdateCoordinator
-
+from .coordinator import TrailCameraDataUpdateCoordinator, subscribe_cameras
 
 
 async def async_setup_entry(
@@ -26,45 +26,53 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up all trail camera sensors based on a config entry."""
-    coordinator: TrailCameraDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = []
-
-    for pdi, data in coordinator.data.items():
-        name = data["name"]
-
-        entities.append(TrailCameraBatterySensor(coordinator, name, pdi))
-        for key, label, device_class, unit in (
-            ("externalBatteryLevel", "External Battery", SensorDeviceClass.BATTERY, PERCENTAGE),
-            ("batteryVolt", "Battery Voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
-            ("externalBatteryVolt", "External Battery Voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
-            ("rssi", "Raw RSSI", None, None),
-            ("rawErrors", "Camera Error Code", None, None),
-        ):
-            entities.append(StatusSensor(coordinator, name, pdi, key, label, device_class, unit))
-        entities.append(TrailCameraSignalSensor(coordinator, name, pdi))
-        entities.append(TrailCameraSDFreeSensor(coordinator, name, pdi))
-        entities.append(TrailCameraLastCheckinSensor(coordinator, name, pdi))
-        entities.append(TrailCameraLastCaptureSensor(coordinator, name, pdi))
-        entities.append(TrailCameraBuckDetectionsSensor(coordinator, name, pdi))
-        entities.append(TrailCameraDoeDetectionsSensor(coordinator, name, pdi))
-        entities.append(TrailCameraPersonCapturesSensor(coordinator, name, pdi))
-        entities.append(TrailCameraPeakWindowSensor(coordinator, name, pdi))
-        entities.append(TrailCameraLocationSensor(coordinator, name, pdi))
-
-        # Weather data can appear only after a camera sends its first image.
-        entities.extend([
-            TrailCameraTemperatureSensor(coordinator, name, pdi),
-            TrailCameraPressureSensor(coordinator, name, pdi),
-            TrailCameraWindSensor(coordinator, name, pdi),
-            TrailCameraMoonPhaseSensor(coordinator, name, pdi),
-            CaptureCountSensor(coordinator, name, pdi, "captures_24h_count", "Captures Last 24 Hours"),
-            CaptureCountSensor(coordinator, name, pdi, "video_24h_count", "Videos Last 24 Hours"),
-            CaptureCountSensor(coordinator, name, pdi, "watched_videos", "Pending Video Downloads"),
-        ])
-
-    entities.append(TrailCameraLastCloudSyncSensor(coordinator))
-
+    coordinator: TrailCameraDataUpdateCoordinator = entry.runtime_data
+    entities = [TrailCameraLastCloudSyncSensor(coordinator)]
+    selected_factory = None
+    if coordinator.analysis:
+        analysis = await hass.async_add_executor_job(import_module, ".analysis.sensors", __package__)
+        entities.extend(analysis.meters(coordinator))
+        selected_factory = analysis.camera_meters
     async_add_entities(entities)
+    subscribe_cameras(
+        coordinator, async_add_entities, _camera_sensors, selected_factory=selected_factory
+    )
+
+
+def _camera_sensors(coordinator, pdi, data):
+    entities = []
+    name = data["name"]
+
+    entities.append(TrailCameraBatterySensor(coordinator, name, pdi))
+    for key, label, device_class, unit in (
+        ("externalBatteryLevel", "External Battery", SensorDeviceClass.BATTERY, PERCENTAGE),
+        ("batteryVolt", "Battery Voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
+        ("externalBatteryVolt", "External Battery Voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
+        ("rssi", "Raw RSSI", None, None),
+        ("rawErrors", "Camera Error Code", None, None),
+    ):
+        entities.append(StatusSensor(coordinator, name, pdi, key, label, device_class, unit))
+    entities.append(TrailCameraSignalSensor(coordinator, name, pdi))
+    entities.append(TrailCameraSDFreeSensor(coordinator, name, pdi))
+    entities.append(TrailCameraLastCheckinSensor(coordinator, name, pdi))
+    entities.append(TrailCameraLastCaptureSensor(coordinator, name, pdi))
+    entities.append(TrailCameraBuckDetectionsSensor(coordinator, name, pdi))
+    entities.append(TrailCameraDoeDetectionsSensor(coordinator, name, pdi))
+    entities.append(TrailCameraPersonCapturesSensor(coordinator, name, pdi))
+    entities.append(TrailCameraPeakWindowSensor(coordinator, name, pdi))
+    entities.append(TrailCameraLocationSensor(coordinator, name, pdi))
+
+    # Weather data can appear only after a camera sends its first image.
+    entities.extend([
+        TrailCameraTemperatureSensor(coordinator, name, pdi),
+        TrailCameraPressureSensor(coordinator, name, pdi),
+        TrailCameraWindSensor(coordinator, name, pdi),
+        TrailCameraMoonPhaseSensor(coordinator, name, pdi),
+        CaptureCountSensor(coordinator, name, pdi, "captures_24h_count", "Captures Last 24 Hours"),
+        CaptureCountSensor(coordinator, name, pdi, "video_24h_count", "Videos Last 24 Hours"),
+        CaptureCountSensor(coordinator, name, pdi, "watched_videos", "Pending Video Downloads"),
+    ])
+    return entities
 
 
 class TrailCameraBaseEntity(CoordinatorEntity):

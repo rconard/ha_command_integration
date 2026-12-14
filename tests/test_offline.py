@@ -136,6 +136,20 @@ class CameraTests(unittest.TestCase):
         self.assertNotIn(response.text, str(caught.exception))
         self.assertFalse(self.client.session.post.call_args.kwargs["allow_redirects"])
 
+    def test_authentication_distinguishes_outages_and_expired_sessions(self):
+        for status in (301, 429, 503):
+            self.client.session.post.return_value.status_code = status
+            with self.assertRaises(self.api["TrailCameraAPIError"]):
+                self.client.login()
+        self.client.access_token = "expired"
+        self.client.session.get.return_value.status_code = 401
+        with self.assertRaises(self.api["TrailCameraAPIError"]):
+            self.client.get_devices()
+        self.assertIsNone(self.client.access_token)
+        self.client.session.post.return_value.status_code = 401
+        with self.assertRaises(self.api["TrailCameraAuthError"]):
+            self.client.get_devices()
+
     def test_person_counts_use_all_sources(self):
         camera = {"capture_feed": {"a": {"tags": ["Fox"], "created_at": None},
                                    "b": {"tags": ["No person"], "created_at": None}},

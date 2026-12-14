@@ -3,20 +3,110 @@
     "step": {
       "user": {
         "title": "Trail Camera Monitor",
-        "description": "Enter the email and password you use in the camera app to connect your cellular trail cameras.",
+        "description": "Enter the email and password for your camera account. For optional capture analysis, enter a dedicated Gemini API key. Setup checks the key with Google without sending images. Camera-only users can leave it blank. Enable uploads later under Configure.",
         "data": {
           "email": "Account Email",
-          "password": "Password"
+          "password": "Password",
+          "gemini_api_key": "Gemini API key (optional)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect the camera account",
+        "description": "Enter the current password for this camera account. The Gemini key, analysis settings and usage history stay unchanged.",
+        "data": {
+          "password": "Camera account password"
+        }
+      },
+      "reconfigure": {
+        "title": "Manage the Gemini API key",
+        "description": "Enter a dedicated Gemini API key to add or replace it, or choose removal. Saving turns off analysis and leaves the camera login and usage history intact. Enable uploads again under Configure. A request in progress may still finish.",
+        "data": {
+          "gemini_api_key": "New Gemini API key",
+          "remove_key": "Remove the stored Gemini API key"
         }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the camera service.",
       "invalid_auth": "Invalid email or password. Please verify your credentials.",
-      "unknown": "Unexpected error occurred."
+      "unknown": "Unexpected error occurred.",
+      "invalid_key": "Check your Gemini API key and its permissions. Use a dedicated Google key, separate from the camera password.",
+      "model_unavailable": "Gemini 4 Hydrogen is unavailable for this key. Verify model access or leave the key blank during setup.",
+      "rate_limited": "Google rate-limited the key check. Try again later.",
+      "google_unavailable": "Could not verify the Gemini key with Google. Try again later or leave the key blank during setup.",
+      "choose_key_action": "Enter a new key or choose removal, one action at a time."
     },
     "abort": {
-      "already_configured": "This camera account is already configured."
+      "already_configured": "This camera account is already configured.",
+      "wrong_account": "The saved email does not match this camera account.",
+      "reauth_successful": "Camera account reconnected.",
+      "reconfigure_successful": "Gemini credential updated. Capture analysis is off."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Capture analysis",
+        "description": "Optional. Send new camera images directly to Gemini 4 Hydrogen using this account’s dedicated API key. Turning analysis off stops future uploads. An in-flight request may still complete.",
+        "data": {
+          "enabled": "Enable capture analysis"
+        }
+      },
+      "select": {
+        "title": "Choose cameras and a daily limit",
+        "description": "All selected cameras share this account’s daily allowance. Enter a city or region only if you want Google to use it when identifying wildlife.",
+        "data": {
+          "cameras": "Cameras",
+          "kinds": "Capture types",
+          "region": "Optional region or city",
+          "overrides": "Set regions for individual cameras",
+          "limit": "Maximum attempts per local day"
+        }
+      },
+      "regions": {
+        "title": "Camera regions",
+        "description": "Enter optional regional context for each camera ID. Leave blank to use the shared region."
+      },
+      "confirm": {
+        "title": "Confirm recurring uploads to Google",
+        "description": "Gemini 4 Hydrogen will receive one JPEG per photo or three per video preview, with frame order, local capture time, color mode and any listed region. Images may show people. Google’s charges and data retention terms apply. Selected cameras and regions are {cameras}. Capture types are {kinds}. The account limit is {limit} attempts per local day. Unsent images expire after 24 hours. Changing scope drops the queue. Cost is estimated.",
+        "data": {
+          "consent": "I approve recurring image uploads and possible charges"
+        }
+      }
+    },
+    "error": {
+      "empty": "Select at least one camera and capture type.",
+      "invalid_region": "Enter only a city or region, or leave the field blank. Keep account details and credentials out of regional context.",
+      "consent": "Approve the uploads to continue.",
+      "legacy_active": "Stop and disable every separate Trail Observer entry before enabling analysis.",
+      "duplicate_camera": "Another account already has analysis enabled for this camera."
+    },
+    "abort": {
+      "no_archive": "The camera archive or its accounting index is unavailable. Check local media and the camera entry.",
+      "unsupported": "Update Home Assistant before enabling analysis.",
+      "legacy_active": "Stop and disable every separate Trail Observer entry before enabling analysis.",
+      "invalid_region": "A region may contain account details. Turn analysis off to clear the regions, then configure it again.",
+      "settings_changed": "The account settings changed. Open Configure again to review the latest settings.",
+      "duplicate_camera": "Another account already has analysis enabled for this camera.",
+      "missing_key": "Use Reconfigure on this camera account to add or replace a dedicated Gemini API key. Then select Configure to approve analysis."
+    }
+  },
+  "entity": {
+    "event": {
+      "observation": {
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "person_detected": "Person detected",
+              "animal_detected": "Animal detected",
+              "uncertain": "Uncertain",
+              "no_subject": "No subject",
+              "analysis_failed": "Analysis failed"
+            }
+          }
+        }
+      }
     }
   }
 }

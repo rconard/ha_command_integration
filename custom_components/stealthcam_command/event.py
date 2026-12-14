@@ -1,19 +1,64 @@
 """Per-camera activity for automations, independent of moving photo slots."""
+
 from homeassistant.components.event import EventEntity
 from homeassistant.core import callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .coordinator import subscribe_cameras
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([
-        entity(coordinator, pdi, camera)
-        for pdi, camera in coordinator.data.items()
-        for entity in (CameraActivity, TagActivity)
-    ])
+    coordinator = entry.runtime_data
+    subscribe_cameras(
+        coordinator,
+        async_add_entities,
+        _activity_events,
+        selected_factory=_observation_events,
+    )
+
+
+def _activity_events(coordinator, pdi, camera):
+    yield CameraActivity(coordinator, pdi, camera)
+    yield TagActivity(coordinator, pdi, camera)
+
+
+def _observation_events(coordinator, pdi, camera):
+    yield Observation(coordinator, pdi, camera)
+
+
+class Observation(EventEntity):
+    """One AI result on the matching camera, independent of vendor activity."""
+
+    _attr_should_poll = False
+    _attr_event_types = [
+        "person_detected",
+        "animal_detected",
+        "uncertain",
+        "no_subject",
+        "analysis_failed",
+    ]
+    _attr_translation_key = "observation"
+    _unrecorded_attributes = frozenset({"record", "preview"})
+
+    def __init__(self, coordinator, pdi, camera):
+        identifier = f"{coordinator.entry.entry_id}_{pdi}"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, identifier)}, name=camera["name"])
+        self._attr_unique_id = f"{identifier}_observation"
+        self._attr_name = f"{camera['name']} AI Observation"
+        self._worker = coordinator.analysis
+        self._device = str(camera["id"])
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._worker.events[self._device] = self._receive
+        self.async_on_remove(lambda: self._worker.events.pop(self._device, None))
+
+    @callback
+    def _receive(self, kind, attrs):
+        self._trigger_event(kind, attrs)
+        self.async_write_ha_state()
 
 
 class CameraActivity(CoordinatorEntity, EventEntity):
@@ -98,6 +143,8 @@ class TagActivity(CameraActivity):
             if added:
                 kind = "person_tagged" if "person" in labels - seen else "tags_added"
                 events.append((kind, dict(item, added_tags=added, tag_lookup=camera["tag_lookup"])))
-        self._seen = {k: current[k] if k in current else self._seen[k]
-                      for k in list(dict.fromkeys([*feed, *self._seen]))[:1200]}
+        self._seen = {
+            k: current[k] if k in current else self._seen[k]
+            for k in list(dict.fromkeys([*feed, *self._seen]))[:1200]
+        }
         return events

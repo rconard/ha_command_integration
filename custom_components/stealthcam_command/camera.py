@@ -8,7 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import TrailCameraDataUpdateCoordinator
+from .coordinator import TrailCameraDataUpdateCoordinator, subscribe_cameras
 from .media import camera_still, select_still
 
 
@@ -18,16 +18,14 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up trail camera camera entities based on a config entry."""
-    coordinator: TrailCameraDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = []
+    coordinator: TrailCameraDataUpdateCoordinator = entry.runtime_data
+    subscribe_cameras(coordinator, async_add_entities, _camera_entities)
 
-    for pdi, data in coordinator.data.items():
-        name = data["name"]
-        entities.append(TrailCameraLatestPhotoCamera(coordinator, name, pdi))
-        for idx in range(36):
-            entities.append(TrailCameraCapturePhotoCamera(coordinator, name, pdi, idx))
 
-    async_add_entities(entities)
+def _camera_entities(coordinator, pdi, camera):
+    yield TrailCameraLatestPhotoCamera(coordinator, camera["name"], pdi)
+    for idx in range(36):
+        yield TrailCameraCapturePhotoCamera(coordinator, camera["name"], pdi, idx)
 
 
 class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
