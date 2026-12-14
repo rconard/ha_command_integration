@@ -17,13 +17,14 @@ from PIL import Image
 import requests
 
 from .camera_api.client import apply_tags, vendor_record
-from .media import MEDIA_HOST, S3_HOST, _bucket_path, _download, MAX_PHOTO_BYTES
+from .media import MEDIA_HOST, S3_BUCKET, S3_HOST, _bucket_path, _download, MAX_PHOTO_BYTES
 from .videos import APP, PAGE, _identity, _timestamp, _video, sync_videos
 
 RESERVE = 512 * 1024 * 1024
 FRAME_MS = 1500
 MAX_PIXELS = 12_000_000
 MAX_GIF = 48 * 1024 * 1024
+VIDEO_FILES = frozenset({"video.mp4", "video.avi"})
 
 
 def _clean(value):
@@ -32,8 +33,14 @@ def _clean(value):
         return {k: _clean(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_clean(v) for v in value]
-    if isinstance(value, str) and value.lower().startswith(("https://", "http://")):
-        return value.partition("?")[0].partition("#")[0]
+    if isinstance(value, str) and ("?" in value or "#" in value):
+        path = value.partition("?")[0].partition("#")[0]
+        if (
+            path.lstrip().lower().startswith(("https://", "http://", "/"))
+            or ("/" in path and not re.search(r"\s", path))
+            or re.search(r"[?&#](?:x-amz-[a-z0-9-]+|signature|token|access_token|api_?key)=", value, re.I)
+        ):
+            return path
     return value
 
 
@@ -142,6 +149,8 @@ def _assets(key, records):
     files = {}
     unsupported = set()
     supported = set()
+    relative = set()
+    static_paths = set()
     video = any(_video(r) for r in records)
     seen = set()
     for record in records:
@@ -157,9 +166,12 @@ def _assets(key, records):
                 except ValueError:
                     unsupported.add(field)
                     continue
-                if parts.path.lower().endswith(".mp4"):
+                if parts.path.lower().endswith((".mp4", ".avi")):
                     continue  # Video orders go through the separate completion gate.
-                if parts.path in seen:
+                # Detail responses can repeat an object from signed history as
+                # a relative key. It is evidence only, never a download target.
+                if url == parts.path and url.startswith((f"{device}/", f"/{device}/")):
+                    relative.add((field, url.lstrip("/")))
                     continue
                 match = re.fullmatch(re.escape(guid) + r"(?:_([0-9]{1,3}|hd|hq))?(?:_thumb)?\.(jpe?g|png)",
                                      parts.path.split("/")[-1], re.I)
@@ -170,6 +182,10 @@ def _assets(key, records):
                     unsupported.add(field)
                     continue
                 supported.add(field)
+                path = parts.path.removeprefix(S3_BUCKET) if parts.hostname == S3_HOST else parts.path
+                static_paths.add(path.lstrip("/"))
+                if parts.path in seen:
+                    continue
                 seen.add(parts.path)
                 suffix = match[1]
                 number = int(suffix) if suffix and suffix.isdigit() else None
@@ -183,7 +199,8 @@ def _assets(key, records):
                 files[filename] = url
     # The detail response may also supply a viewer route for the same field.
     # Never fetch that route. Count the field as covered by its static objects.
-    return files, sorted(unsupported - supported)
+    unmatched = {field for field, path in relative if path not in static_paths}
+    return files, sorted((unsupported - supported) | unmatched)
 
 
 def _actual_name(folder, name):
@@ -228,7 +245,7 @@ def _read(folder):
 
 
 def _files(folder):
-    return sorted((p for p in folder.iterdir() if p.suffix in (".jpg", ".png", ".gif", ".mp4")
+    return sorted((p for p in folder.iterdir() if (p.suffix in (".jpg", ".png", ".gif") or p.name in VIDEO_FILES)
                    and _existing(p)), key=lambda p: (p.name != "preview.gif", p.stem != "hd",
                                                       p.stem != "photo", not p.stem.startswith("frame_"), p.name))
 
@@ -246,6 +263,8 @@ class Archive:
         self.sources = {}
         self.paths = {}
         self.older = []
+        self.older_offset = None
+        self.video_retry = False
         self.history_status = "complete"
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS captures(
@@ -255,7 +274,26 @@ class Archive:
                 PRIMARY KEY(device,guid));
             CREATE INDEX IF NOT EXISTS work ON captures(pending,attempted);
             CREATE TABLE IF NOT EXISTS progress(id INTEGER PRIMARY KEY, offset INTEGER, resume REAL);
+            CREATE TEMP TABLE IF NOT EXISTS live_history(
+                device TEXT, guid TEXT, PRIMARY KEY(device,guid));
         """)
+        self._migrate()
+
+    def _migrate(self):
+        """Revisit old link failures only when the signed history page is available."""
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if version >= 2:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if version == 0:
+                self.db.execute("ALTER TABLE captures ADD COLUMN unsupported INTEGER DEFAULT 0")
+                self.db.execute("ALTER TABLE captures ADD COLUMN missing INTEGER DEFAULT 0")
+            self.db.execute("ALTER TABLE captures ADD COLUMN wait_for_history INTEGER DEFAULT 0")
+            self.db.execute("""UPDATE captures SET pending=1,attempted=0,wait_for_history=1
+                               WHERE pending=1 OR unsupported=1""")
+            self.db.execute("DELETE FROM progress WHERE id=1")
+            self.db.execute("PRAGMA user_version=2")
 
     def folder(self, key, record=None):
         if key not in self.paths:
@@ -268,8 +306,12 @@ class Archive:
             self.paths[key] = _directory(self.root, relative)
         return self.paths[key]
 
-    def video_path(self, key, record):
-        path = self.folder(key, record) / "video.mp4"
+    def video_path(self, key, record, extension="mp4"):
+        if extension not in ("mp4", "avi"):
+            raise ValueError("Unknown video format")
+        path = self.folder(key, record) / f"video.{extension}"
+        if extension == "avi":
+            return path
         old = self.root / "videos" / f"{key[0]}-{key[1]}.mp4"
         if not path.exists() and not old.parent.is_symlink() and _existing(old):
             _room(self.root)
@@ -282,19 +324,13 @@ class Archive:
             "SELECT offset,resume FROM progress WHERE id=1").fetchone() or (0, 0)
         first = self.client.capture_page
         # Probe past even a short first page. Some accounts have a lower page cap.
-        if not self.db.execute("PRAGMA user_version").fetchone()[0]:
-            # Revisit the initial queue when upgrading from the PNG-only reader.
-            self.db.execute("UPDATE captures SET attempted=0 WHERE pending=1")
-            self.db.execute("ALTER TABLE captures ADD COLUMN unsupported INTEGER DEFAULT 0")
-            self.db.execute("ALTER TABLE captures ADD COLUMN missing INTEGER DEFAULT 0")
-            self.db.execute("PRAGMA user_version=1")
-            offset, resume = 0, 0
         if first and time.time() >= resume:
             offset = max(1, len(first)) if not offset else offset
             page = self.client.history_page(offset, PAGE)
             if page is not None:
                 self.older = page
                 if page and _identity(page[0]) != _identity(first[0]):
+                    self.older_offset = offset
                     self.history_status = "scanning"
                     # Keep this page's signed URLs available until each new item
                     # has had a transfer attempt. Never serialize signed URLs.
@@ -319,35 +355,70 @@ class Archive:
                 if key and key[0] in self.devices:
                     self.sources.setdefault(key, {})[source] = record
         for key, sources in self.sources.items():
-            folder = self.folder(key, next(iter(sources.values())))
-            doc = _read(folder)
-            before = dict(doc)
-            doc.update({name: _clean(vendor_record(record)) for name, record in sources.items()})
-            camera = self.devices[key[0]][1]
-            source_guid = next(iter(sources.values())).get("imageGuid") or key[1]
-            tags = self.client.cloud_tags.get(source_guid, [])
-            if tags or "vendor_tags" not in doc:
-                doc["vendor_tags"] = tags
-            doc.setdefault("first_seen", datetime.now(timezone.utc).isoformat())
-            # Distinguish current telemetry at discovery from conditions at capture.
-            if "observed_status" not in doc and camera.get("vendor_status"):
-                doc["observed_status"] = _clean(vendor_record(camera["vendor_status"]))
-            doc.setdefault("camera_name", camera["name"])
-            doc["device_id"], doc["guid"] = key
-            processing = str(doc.get("detail", {}).get("recognitionStatus", "")).lower()
-            if processing in ("pending", "processing", "queued", "requested", "inprogress"):
-                doc["refresh_detail"] = True
-            if doc != before or not doc.get("files") or any(
-                not _existing(folder / path.name) for path in map(Path, doc.get("files", []))
-            ):
-                if before and doc != before:
-                    doc["refresh_detail"] = True
-                _save_json(folder / "metadata.json", doc)
-                self.db.execute(
-                    "UPDATE captures SET pending=1,attempted=CASE WHEN ? THEN 0 ELSE attempted END "
-                    "WHERE device=? AND guid=?", (doc != before, *key)
-                )
+            self._catalog_capture(key, sources)
         self.db.commit()
+
+    def offer_history(self, rows):
+        """Use fresh pages already read by the order watcher to repair missing files."""
+        for record in rows:
+            key = _identity(record)
+            if not key or key[0] not in self.devices or "history" in self.sources.get(key, {}):
+                continue
+            if self.db.execute(
+                "SELECT 1 FROM captures WHERE device=? AND guid=? AND pending=1", key
+            ).fetchone():
+                sources = self.sources.setdefault(key, {})
+                sources["history"] = record
+                self._catalog_capture(key, sources)
+        self.db.commit()
+
+    def _catalog_capture(self, key, sources):
+        folder = self.folder(key, next(iter(sources.values())))
+        before = _read(folder)
+        doc = _clean(before)
+        doc.update({name: _clean(vendor_record(record)) for name, record in sources.items()})
+        camera = self.devices[key[0]][1]
+        source_guid = next(iter(sources.values())).get("imageGuid") or key[1]
+        tags = self.client.cloud_tags.get(source_guid, [])
+        if tags or "vendor_tags" not in doc:
+            doc["vendor_tags"] = tags
+        doc.setdefault("first_seen", datetime.now(timezone.utc).isoformat())
+        # Distinguish current telemetry at discovery from conditions at capture.
+        if "observed_status" not in doc and camera.get("vendor_status"):
+            doc["observed_status"] = _clean(vendor_record(camera["vendor_status"]))
+        doc.setdefault("camera_name", camera["name"])
+        doc["device_id"], doc["guid"] = key
+        processing = str(doc.get("detail", {}).get("recognitionStatus", "")).lower()
+        if processing in ("pending", "processing", "queued", "requested", "inprogress"):
+            doc["refresh_detail"] = True
+        if doc != before or not doc.get("files") or any(
+            not _existing(folder / path.name) for path in map(Path, doc.get("files", []))
+        ):
+            if before and doc != before:
+                doc["refresh_detail"] = True
+            _save_json(folder / "metadata.json", doc)
+            self.db.execute(
+                "UPDATE captures SET pending=1,attempted=CASE WHEN ? THEN 0 ELSE attempted END "
+                "WHERE device=? AND guid=?", (doc != before, *key)
+            )
+
+    def _retain_video_page(self):
+        """Give a busy page another polling budget without blocking history forever."""
+        if self.older_offset is None:
+            return
+        # The second cursor stores the page and when ordinary scanning resumes.
+        if not self.video_retry:
+            self.db.execute("DELETE FROM progress WHERE id=2")
+            return
+        marker = self.db.execute("SELECT offset,resume FROM progress WHERE id=2").fetchone()
+        now = time.time()
+        if not marker or marker[0] != self.older_offset:
+            self.db.execute("INSERT OR REPLACE INTO progress VALUES(2,?,?)",
+                            (self.older_offset, now + 3600))
+        elif now >= marker[1]:
+            self.db.execute("DELETE FROM progress WHERE id=2")
+            return
+        self.db.execute("UPDATE progress SET offset=?,resume=0 WHERE id=1", (self.older_offset,))
 
     def _mark_ready(self, key, doc):
         if not self.analysis:
@@ -366,15 +437,25 @@ class Archive:
         folder = self.folder(key)
         doc = _read(folder)
         pdi, _ = self.devices[key[0]]
-        sources = list(self.sources.get(key, {}).values())
-        if (not doc.get("detail") or not sources or doc.get("missing")
-                or doc.get("refresh_detail") or doc.get("unsupported_fields")):
+        fresh = self.sources.get(key, {})
+        sources = list(fresh.values())
+        # A completed clip may be found outside the current photo history page.
+        # Reconcile local files without replacing previously verified coverage
+        # with the relative-only links from a detail response.
+        awaiting_history = bool(doc.get("history")) and "history" not in fresh
+        if not awaiting_history and (
+            not doc.get("detail") or not sources or doc.get("missing")
+            or doc.get("refresh_detail") or doc.get("unsupported_fields")
+        ):
             detail = _detail(self.client, key)
             if detail:
                 doc["detail"] = _clean(vendor_record(detail))
                 doc.pop("refresh_detail", None)
                 sources.append(detail)
-        assets, unsupported = _assets(key, sources)
+        if awaiting_history:
+            assets, unsupported = {}, doc.get("unsupported_fields", [])
+        else:
+            assets, unsupported = _assets(key, sources)
         expected = set(doc.get("expected", [])) | set(assets)
         legacy_key = hashlib.sha256(f"{pdi}:{key[1]}".encode()).hexdigest()
         transfers = []
@@ -394,6 +475,8 @@ class Archive:
                 _room(self.root)
                 _preview(folder)
         files = _files(folder)
+        clips = VIDEO_FILES.intersection(p.name for p in files)
+        expected.update(clips)
         doc["expected"] = sorted(expected)
         doc["files"] = [p.name for p in files]
         doc["missing"] = sorted(expected.difference(doc["files"]))
@@ -406,28 +489,44 @@ class Archive:
         images = sum(p.suffix in (".jpg", ".png") for p in files)
         # Unsupported routes stay visible. Do not poll paid or unknown endpoints.
         pending = bool(doc["missing"] or doc.get("refresh_detail") or not images or not doc.get("detail"))
+        wait = pending and (bool(doc.get("history")) or not fresh)
         self.db.execute("""UPDATE captures SET pending=?,attempted=?,images=?,gifs=?,clips=?,details=?,
-                           unsupported=?,missing=? WHERE device=? AND guid=?""",
+                           unsupported=?,missing=?,wait_for_history=? WHERE device=? AND guid=?""",
                         (pending, time.time(), images, "preview.gif" in doc["files"],
-                         "video.mp4" in doc["files"], bool(doc.get("detail")),
-                         bool(unsupported), len(doc["missing"]), *key))
+                         len(clips), bool(doc.get("detail")),
+                         bool(unsupported), len(doc["missing"]), wait, *key))
         self._mark_ready(key, doc)
         self.db.commit()
 
     def run(self, deadline):
         if not self.devices:
             return
+        self._retain_video_page()
+        # Signed links exist only in this refresh. Keep the set of eligible
+        # identities in a temporary table, never the URLs themselves.
+        self.db.execute("DELETE FROM live_history")
+        self.db.executemany(
+            "INSERT INTO live_history VALUES(?,?)",
+            (key for key, source in self.sources.items() if "history" in source),
+        )
         for _, camera in self.devices.values():
             for clip in camera.get("saved_videos", []):
-                self.db.execute("UPDATE captures SET pending=1,attempted=0 WHERE device=? AND guid=?",
-                                (str(camera["id"]), clip["guid"]))
+                key = str(camera["id"]), clip["guid"]
+                if key in self.sources:
+                    # The video watcher can find a signed record outside either
+                    # photo page. Merge that record through the same sanitizer.
+                    self._catalog_capture(key, self.sources[key])
+                self.db.execute("UPDATE captures SET pending=1,attempted=0,wait_for_history=0 "
+                                "WHERE device=? AND guid=?",
+                                key)
         self.db.commit()
         # Leave missing cameras' work intact without letting it consume this poll.
         placeholders = ",".join("?" for _ in self.devices)
         queued = self.db.execute(
             f"""SELECT device,guid FROM captures
                 WHERE pending=1 AND device IN ({placeholders})
-                ORDER BY attempted, rowid LIMIT 60""",
+                  AND (wait_for_history=0 OR (device,guid) IN live_history)
+                ORDER BY attempted, missing=0, rowid LIMIT 60""",
             tuple(self.devices),
         ).fetchall()
         if not queued:
@@ -456,7 +555,7 @@ class Archive:
                                      (device,)).fetchone()
             camera["archive"] = dict(zip(("captures", "pending", "images", "gifs", "videos", "details",
                                           "unsupported_records", "missing_files"),
-                                         (n or 0 for n in counts)))
+                                         (n or 0 for n in counts), strict=True))
             camera["archive"]["history"] = self.history_status
             camera["cache_status"] = "partial" if counts[1] or counts[6] else ("ready" if counts[0] else "empty")
             camera["cached_stills"] = 0

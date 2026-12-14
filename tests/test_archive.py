@@ -1,9 +1,12 @@
 """Run the real archive against synthetic JPEGs and a mocked, read-only service."""
 import hashlib
+from contextlib import closing
+from datetime import datetime, timezone
 from importlib import import_module
 from io import BytesIO
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 from types import ModuleType
@@ -152,6 +155,8 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.cam["cache_unsupported"], 1)
 
     def test_backfill_and_device_isolation(self):
+        # Keep the independent recent mobile-order sweep outside this test.
+        self.record["createdDateTime"] = "2001-01-01T00:00:00Z"
         self.data["other"] = dict(id=43, name="Same", vendor_capture={}, recent_photos=[])
         self.client.history_page.side_effect = lambda offset, limit: {
             1: [capture(device=43)], 2: [capture("2"+GUID[1:])],
@@ -195,6 +200,178 @@ class ArchiveTests(unittest.TestCase):
         self.poll()
         self.assertEqual(self.cam["archive"]["details"], 0)
         self.assertTrue(self.cam["latest_preferred_file"].endswith(".gif"))
+
+    def test_relative_media_keys_are_evidence_only(self):
+        detail = {"originalImageUrl": f"42/{GUID}_1.JPG",
+                  "thumbnailUrl": f"42/{GUID}_1_thumb.png",
+                  "hqImageUrl": f"42/hq/{GUID}.AVI"}
+        files, unsupported = archive._assets(("42", GUID), [detail, self.record])
+        self.assertEqual(unsupported, [])
+        self.assertEqual(len(files), 6)
+        self.assertTrue(all(url.startswith(BASE) and url.endswith(SIG) for url in files.values()))
+        self.assertEqual(archive._assets(("42", GUID), [detail]),
+                         ({}, ["originalImage", "thumbnail"]))
+        detail["originalImageUrl"] = f"42/{GUID}_4.JPG"
+        self.assertEqual(archive._assets(("42", GUID), [self.record, detail])[1],
+                         ["originalImage"])
+        self.assertEqual(archive._clean(["42/photo.JPG" + SIG, "photo.JPG" + SIG,
+                                         "/42/test?q=private", "wildlife?"]),
+                         ["42/photo.JPG", "photo.JPG", "/42/test", "wildlife?"])
+
+    def test_upgrade_revisits_unsupported_and_waits_for_fresh_signed_history(self):
+        old = capture("2" + GUID[1:])
+        guid = old["imageGuid"]
+        self.record["createdDateTime"] = "2001-01-01T00:00:00Z"
+        folder = self.root / "Test_42" / ("undated_" + guid)
+        folder.mkdir(parents=True)
+        meta = folder / "metadata.json"
+        meta.write_text(json.dumps({
+            "guid": guid, "device_id": "42", "first_seen": STAMP,
+            "history": archive._clean(old),
+            "detail": {"imageUrl": f"42/{guid}_1.JPG" + SIG},
+            "files": [], "unsupported_fields": ["image", "thumbnail"],
+        }))
+        with closing(sqlite3.connect(self.state.with_suffix(".sqlite3"))) as db:
+            db.executescript("""
+                CREATE TABLE captures (
+                    device TEXT, guid TEXT, folder TEXT NOT NULL, pending INTEGER DEFAULT 1,
+                    attempted REAL DEFAULT 0, images INTEGER DEFAULT 0, gifs INTEGER DEFAULT 0,
+                    clips INTEGER DEFAULT 0, details INTEGER DEFAULT 0,
+                    unsupported INTEGER DEFAULT 0, missing INTEGER DEFAULT 0,
+                    PRIMARY KEY(device,guid));
+                CREATE TABLE progress(id INTEGER PRIMARY KEY, offset INTEGER, resume REAL);
+                INSERT INTO progress VALUES(1,999,9999999999);
+                PRAGMA user_version=1;
+            """)
+            db.execute("INSERT INTO captures(device,guid,folder,unsupported,pending,attempted) "
+                       "VALUES('42',?,?,1,0,123)", (guid, folder.relative_to(self.root).as_posix()))
+            db.commit()
+        self.client.history_page.side_effect = lambda offset, limit: {
+            1: [capture("3" + GUID[1:], device=73)], 2: [old],
+        }.get(offset, [])
+
+        def detail(url, **kwargs):
+            response = self.detail(url, **kwargs)
+            if guid in url:
+                response.json.return_value.update(imageUrl=f"42/{guid}_1.JPG")
+            return response
+
+        self.client.session.get.side_effect = detail
+        self.poll()
+        self.assertEqual(self.cam["archive"]["pending"], 1)
+        self.assertFalse(any(guid in call.args[0] for call in self.client.session.get.call_args_list))
+        self.poll()
+        self.assertEqual([c.args[0] for c in self.client.history_page.call_args_list], [1, 2])
+        self.assertEqual(self.cam["archive"]["pending"], 0)
+        self.assertEqual(self.cam["archive"]["unsupported_records"], 0)
+        saved = json.loads(meta.read_text())
+        self.assertEqual(saved["unsupported_fields"], [])
+        self.assertIn("frame_3.jpg", saved["files"])
+        self.assertNotIn("X-Amz-", meta.read_text())
+        self.assertEqual(saved["first_seen"], STAMP)
+
+    def test_waiting_transfer_does_not_spin_on_relative_detail(self):
+        self.download.side_effect = lambda url, *args: None if "_2.JPG" in url else self.fetch(url, *args)
+        self.poll()
+        meta = Path(self.cam["latest_metadata_file"])
+        before = meta.read_bytes()
+        self.assertEqual(self.cam["archive"]["pending"], 1)
+        self.client.capture_page = []
+        self.cam["vendor_capture"] = {}
+        self.client.session.get.reset_mock()
+        self.download.reset_mock()
+        self.poll()
+        self.client.session.get.assert_not_called()
+        self.download.assert_not_called()
+        self.assertEqual(meta.read_bytes(), before)
+        self.client.capture_page = [self.record]
+        self.download.side_effect = self.fetch
+        self.poll()
+        self.assertEqual(self.download.call_count, 1)
+        self.assertEqual(self.cam["archive"]["pending"], 0)
+
+    def test_extra_order_page_repairs_waiting_photo_during_history_sleep(self):
+        self.record["createdDateTime"] = "2001-01-01T00:00:00Z"
+        self.download.side_effect = lambda url, *args: None if "_2.JPG" in url else self.fetch(url, *args)
+        self.poll()
+        meta = Path(self.cam["latest_metadata_file"])
+        self.assertFalse((meta.parent / "frame_2.jpg").exists())
+        # The regular history cursor is now asleep. A previously completed order
+        # causes the separate video watcher to reacquire this same history page.
+        self.cam["vendor_capture"] = {}
+        self.client.capture_page = [dict(capture("2" + GUID[1:]), createdDateTime="2001-01-02T00:00:00Z")]
+        self.client.history_page.reset_mock()
+        self.client.history_page.return_value = [self.record]
+        self.state.write_text(json.dumps({"watch": [
+            {"deviceId": "42", "imageGuid": GUID, "status": "Completed", "avi": True}
+        ]}))
+        self.download.side_effect = self.fetch
+        self.poll()
+        self.client.history_page.assert_called_once_with(1, archive.PAGE)
+        self.assertEqual((meta.parent / "frame_2.jpg").read_bytes(), self.frames[1])
+        self.assertEqual(self.cam["archive"]["pending"], 0)
+
+    def test_busy_video_page_gets_extra_budget_without_stalling_scan(self):
+        self.record["createdDateTime"] = "2001-01-01T00:00:00Z"
+        self.client.history_page.side_effect = lambda offset, limit: (
+            [capture("2" + GUID[1:])] if offset == 1 else []
+        )
+
+        def busy(*args, archive):
+            archive.video_retry = True
+
+        with patch.object(archive, "sync_videos", side_effect=busy), \
+                patch.object(archive.time, "time", return_value=10000) as clock:
+            self.poll()
+            self.poll()
+            clock.return_value += 3601
+            self.poll()
+            self.poll()
+        self.assertEqual([call.args[0] for call in self.client.history_page.call_args_list],
+                         [1, 1, 1, 2])
+
+    def test_signed_avi_appears_in_archive_and_is_never_downloaded_as_an_image(self):
+        now = datetime.now(timezone.utc)
+        asset = "hq/99999999-2222-3333-4444-555555555555.AVI"
+        signed = (
+            BASE + asset + SIG + "&X-Amz-Algorithm=AWS4-HMAC-SHA256"
+            f"&X-Amz-Credential=TEST/{now:%Y%m%d}/us-east-1/s3/aws4_request"
+            f"&X-Amz-Date={now:%Y%m%dT%H%M%SZ}&X-Amz-Expires=600"
+            "&X-Amz-Security-Token=example&X-Amz-SignedHeaders=host"
+        )
+        self.record.update(hqPhotoStatus="Completed", hqImageUrls=[signed])
+
+        def detail(url, **kwargs):
+            result = self.detail(url, **kwargs)
+            result.json.return_value.update(type="AnimatedThumbnails", hqPhotoStatus="Completed",
+                                             hqImageUrl="42/" + asset)
+            return result
+
+        self.client.session.get.side_effect = detail
+        data = b"RIFF" + (24).to_bytes(4, "little") + b"AVI LIST" + bytes(16)
+        response = MagicMock(status_code=200, headers={
+            "Content-Length": str(len(data)), "Content-Type": "video/x-msvideo"
+        })
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [data]
+        with patch.object(http, "Session") as session:
+            anonymous = session.return_value.__enter__.return_value
+            anonymous.get.return_value = response
+            self.poll()
+            self.poll()
+            anonymous.get.assert_called_once()
+            self.assertEqual(anonymous.get.call_args.args[0], signed)
+            self.assertFalse(anonymous.get.call_args.kwargs["allow_redirects"])
+        self.assertFalse(any(".AVI" in c.args[0] for c in self.download.call_args_list))
+        meta = Path(self.cam["latest_metadata_file"])
+        self.assertEqual((meta.parent / "video.avi").read_bytes(), data)
+        self.assertIn(str(meta.parent / "video.avi"), self.cam["latest_local_files"])
+        self.assertIn("video.avi", json.loads(meta.read_text())["files"])
+        self.assertNotIn("X-Amz-", meta.read_text())
+        self.assertNotIn("X-Amz-", self.state.read_text())
+        self.assertEqual(self.cam["archive"]["videos"], 1)
+        self.assertEqual(self.cam["archive"]["unsupported_records"], 0)
+        self.assertTrue(self.cam["latest_preferred_file"].endswith("preview.gif"))
 
     def test_jpeg_disguised_as_png(self):
         self.download.side_effect = lambda *args: self.frames[0]

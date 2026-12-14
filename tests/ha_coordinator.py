@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
+import yaml
+from homeassistant.components.event.trigger import EVENT_RECEIVED_TRIGGER_SCHEMA
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -17,6 +19,15 @@ from custom_components.stealthcam_command.coordinator import (
 
 
 class CameraAccount(unittest.IsolatedAsyncioTestCase):
+    def test_documented_person_trigger(self):
+        readme = Path(__file__).resolve().parents[1] / "readme.md"
+        example = readme.read_text(encoding="utf-8").split("```yaml\n", 1)[1].split("```", 1)[0]
+        config = yaml.safe_load(example)
+        (trigger,) = config["triggers"]
+        self.assertEqual(trigger.pop("trigger"), "event.received")
+        result = EVENT_RECEIVED_TRIGGER_SCHEMA(trigger)
+        self.assertEqual(result["options"]["event_type"], ["person_detected"])
+
     def coordinator(self, dirs):
         entry = NS(
             entry_id="fixture",

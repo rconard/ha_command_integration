@@ -57,7 +57,7 @@ Each camera has an **Activity** event entity. In the automation editor, select t
 | Event type | When it fires | Attributes |
 | --- | --- | --- |
 | `photo` or `video_preview` | A new GUID appears in the cloud history | `guid`, `created_at`, `is_video`, `vendor_tags`, `tag_lookup` |
-| `video_saved` | An MP4 finishes downloading locally | `guid`, `local_file` |
+| `video_saved` | An AVI or MP4 finishes downloading locally | `guid`, `local_file` |
 
 Each camera also has a **Tag Activity** event entity. Choose `person_tagged` for a new person label or `tags_added` for other additions. The event includes `guid`, `created_at`, `added_tags`, `tags` and `is_person`. For multiple images use the triggering event's attributes. A single person can appear in many captures.
 
@@ -73,7 +73,7 @@ The full vendor records, direct links and repeated photo lists are available in 
 
 ## Privacy and account access
 
-Home Assistant stores your camera account email, password and optional Gemini API key in the same config entry. Protect access to the configuration directory and backups. The integration connects to `app.stealthcamcommand.com` and accepts media from that host and `cdn.stealthcamcommand.com`. It also accepts signed still images from `s3.us-east-1.amazonaws.com/prod.env.sc/` when the camera ID and capture GUID match. The still image client uses a separate session without the account token. Downloads reject redirects.
+Home Assistant stores your camera account email, password and optional Gemini API key in the same config entry. Protect access to the configuration directory and backups. The integration connects to `app.stealthcamcommand.com` and accepts media from that host and `cdn.stealthcamcommand.com`. It also accepts signed still images and completed AVI files from `s3.us-east-1.amazonaws.com/prod.env.sc/`. Stills must match the camera ID and capture GUID. An AVI requires the additional checks below. These downloads use separate sessions without the camera account token. Downloads reject redirects.
 
 Entity attributes can include GPS coordinates, direct media links, camera identifiers, activity, cloud tags and weather measurements. Treat entity history, backups and exports as private. Redact credentials, coordinates, identifiers, media links and personal images before sharing diagnostics.
 
@@ -91,11 +91,11 @@ Garden_42/2026/12/13/16-06-44_<capture GUID>/
     thumbnail_2.png
     thumbnail_3.png
     preview.gif
-    video.mp4
+    video.avi
     analysis.json
 ```
 
-Only available files appear. For a three-frame video preview the camera entity prefers **preview.gif**. It loops indefinitely with 1.5 seconds per frame at the original pixel dimensions. GIF uses a limited color palette. The original JPEGs retain their full color and quality. Thumbnails labeled PNG that contain JPEG data are saved as JPEGs without converting their contents. A client that displays only a still can open the saved GIF directly. A single photo stays a photo. Where supplied, the archive saves standard, thumbnail, HD, colorized and enhanced colorized images separately. It never submits a colorization or HD order.
+Only available files appear. For a three-frame video preview the camera entity prefers **preview.gif**. It loops indefinitely with 1.5 seconds per frame at the original pixel dimensions. GIF uses a limited color palette. The original JPEGs retain their full color and quality. Thumbnails labeled PNG that contain JPEG data are saved as JPEGs without converting their contents. A client that displays only a still can open the saved GIF directly. A single photo stays a photo. Videos keep their original AVI or MP4 format. The optional `analysis.json` appears only for captures processed by the analysis feature. Where supplied, the archive saves standard, thumbnail, HD, colorized and enhanced colorized images separately. It never submits a colorization or HD order.
 
 Use `preferred_file` for the preview, `local_files` for all saved media and `metadata_file` for the JSON record. The record separates the history, latest and individual detail responses when available. It includes observed tags, the file inventory and outstanding items. Temporary URL signatures and credential fields are omitted. The camera status at discovery is labeled `observed_status` because it can be much newer than the capture. Treat the entire archive as private.
 
@@ -109,24 +109,24 @@ Request HD videos in the camera app. Home Assistant checks the same cloud accoun
 
 The integration checks the newest page and rotates through older records when needed. It looks back 14 days plus a day of grace. It remembers pending orders across restarts and continues checking them beyond that window, up to eight per poll. An extended outage can cause it to miss an order entirely.
 
-Before downloading a video, the integration checks the camera ID, capture GUID, media type and completion status against fresh metadata. If only a generic photo completion status is available, the record must also contain a matching HD MP4 link. Missing or inconsistent metadata can prevent a download.
+Before downloading a video, the integration checks the camera ID, capture GUID, media type and completion status against fresh metadata. An MP4 needs a completed video status or a completed generic HQ status with a matching MP4 link. AVI deliveries can use a separate asset ID. For those, the integration requires two completed records for the same camera and capture. The relative HQ path in the detail record must match a freshly signed history link in the exact vendor bucket under that camera’s `hq/` directory. A transcode can remain in progress even when the original AVI is available. The download must have a valid AVI header and match the advertised length. Missing or inconsistent metadata can prevent a download.
 
-Completed videos are saved as `video.mp4` in the capture folder. Backfill also checks older completed orders. A saved MP4 prevents repeat downloads. Each file is limited to 128 MiB. The worker checks for 256 MiB of free space beyond the transfer budget. Removing the integration entry leaves the media and the corresponding `stealthcam_videos_<entry ID>.json` tracking file and `.sqlite3` index in the configuration directory.
+Completed videos are saved as `video.avi` or `video.mp4` in the capture folder. Backfill also checks older completed orders. A saved video prevents repeat downloads. The original AVI may need a separate player if your browser cannot play it. The GIF and original still frames stay available. Each file is limited to 128 MiB. The worker checks for 256 MiB of free space beyond the transfer budget. Removing the integration entry leaves the media and the corresponding `stealthcam_videos_<entry ID>.json` tracking file and `.sqlite3` index in the configuration directory.
 
 ## Optional capture analysis
 
 **Analysis is off by default.** The camera archive, vendor tags and mobile HD workflow work independently. Enabling analysis sends images to Google and can incur API charges. This feature calls **Gemini 4 Hydrogen** directly. It works independently of Home Assistant’s Google integration and does not read its credentials.
 
 1. Create a dedicated key in [Google AI Studio](https://aistudio.google.com/apikey) with access to `gemini-4-hydrogen`. Follow [Google’s key restriction guidance](https://aistudio.google.com/docs/api-key#restricting-keys) and restrict the key to the Gemini API. Enter it beside your camera email and password during initial setup. For an existing installation, open **Settings → Devices & services → Trail Camera Monitor**, then choose **Reconfigure** from the account menu. The integration checks the [model catalog](https://aistudio.google.com/api-reference/models/get-model) without sending photos or generating content. Saving the key alone leaves analysis off.
-2. Check that the local archive works. Open **Configure** on that camera account, enable analysis, and choose cameras and capture types. Single photos and three-frame previews are independently selectable. An optional city or region helps with wildlife identification. You can override it per camera.
+2. Check that the local archive works. Open **Configure** on that camera account, enable analysis, and choose cameras and capture types. Single photos and three-frame previews are independently selectable. An optional city or region helps with wildlife identification. Use only place names you want to send to Google. Never paste credentials into this field. You can override it per camera.
 3. Set the maximum number of attempts per Home Assistant local day. All selected cameras on this account share the allowance. Each additional account has its own limit. Review the destination, cameras, region and limit, then confirm uploads. Saving reloads the camera entry.
 4. Watch **Analysis Status** and **Attempts Today**. To stop new submissions, turn off analysis in **Configure**. A request already in progress may complete and incur charges. Disabling a sensor or event entity only hides that entity.
 
-**Replacing or removing a key** uses **Reconfigure**. The existing key is never displayed. Saving a change disables analysis and retires unsent work. Earlier observations and daily usage remain intact. Select **Configure** to approve new uploads after replacing a key. Removing the key locally leaves the Google credential active until you revoke it in Google AI Studio.
+**Replacing or removing a key** uses **Reconfigure**. The existing key is never displayed. Each saved key is an independent copy. If you reuse a key from another integration, changing it there does not update this entry. Revoking the shared key at Google affects every client that uses it. Saving a change disables analysis and retires unsent work. Earlier observations and daily usage remain intact. Select **Configure** to approve new uploads after replacing a key. Removing the key locally leaves the Google credential active until you revoke it in Google AI Studio.
 
 ### What leaves Home Assistant
 
-For a new still, Google receives one full-size JPEG. For a new video preview it receives all three full-size JPEGs in order in one request, even if other downloads are pending. The prompt includes the recorded capture time with offset, frame order, color or monochrome appearance, and any region you entered. It asks about observable people and animals. No MP4, generated GIF, vendor labels, account credentials, camera names or device IDs are included in that prompt.
+For a new still, Google receives one full-size JPEG. For a new video preview it receives all three full-size JPEGs in order in one request, even if other downloads are pending. The prompt includes the recorded capture time with offset, frame order, color or monochrome appearance, and any region you entered. It asks about observable people and animals. No video files, generated GIF, vendor labels, account credentials, camera names or device IDs are included in that prompt.
 
 The worker strips EXIF, GPS and comments from temporary JPEG copies and checks that decoded pixels match the originals. Only supported baseline JPEGs qualify. **Visible details can still identify people and places.** The worker prepares the copies in memory. It sends the key only to the fixed Google API host `generativelanguage.googleapis.com` in the `x-goog-api-key` header. Redirects are disabled. The camera login is used only for the camera service. Google's processing, retention and pricing terms apply. Treat the archive, event history, configuration and backups as private.
 
