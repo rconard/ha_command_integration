@@ -1,23 +1,18 @@
 # Trail Camera Monitor for Home Assistant
 
-This is Russell Conard’s personal fork of [Tom Goetz’s original integration](https://github.com/Malklor/ha_command_integration) (@Malklor). The original [MIT license](LICENSE) and copyright notice are preserved.
+Trail Camera Monitor lets you check on remote cameras, observe wildlife and save photos and videos in Home Assistant.
 
-I maintain this fork for my own Home Assistant installation. I use it to monitor trail cameras, observe wildlife and retrieve photos and videos that are already available in my account. I removed features that could automatically request additional cellular transfers. The integration has no action to order HD media, change tags or trigger new captures.
+This is Russell Conard’s personal fork of [Tom Goetz’s original integration](https://github.com/Malklor/ha_command_integration) (@Malklor). It retains the original [MIT license](LICENSE) and copyright notice.
+
+**HD requests stay in the camera app.** Home Assistant downloads media already available in your account, including videos you request on your phone. It cannot order HD media, change tags or trigger new captures.
 
 This is an unofficial community project. The camera manufacturer does not sponsor or endorse it.
 
-## What the sensors report
+## What you can see in Home Assistant
 
-Home Assistant checks the camera service every five minutes. Each camera has a latest image and up to 36 recent capture slots. The slots shift as captures arrive. Use the capture GUID to identify a photo across updates.
+Every five minutes, Home Assistant checks the camera service for updates. You can check battery level, cellular signal, free storage and the last check-in for each camera. You can also view the latest image and browse up to 36 recent captures per camera. Their positions shift as new images arrive, so use the capture GUID to identify the same photo across updates.
 
-The activity sensors use the newest 600 captures across the account. A busy camera can shorten the history available for other cameras, including the last 24 hours.
-
-- **Last Capture** shows the newest available capture time, regardless of what triggered the camera.
-- **Peak Capture Window** shows when the most captures occurred in the available history.
-- **Buck Detections** and **Doe Detections** count consecutive captures with the same label as one detection. Generic deer and fawn labels remain separate. These labels come from the service and can be inaccurate.
-- **Person-Tagged Captures** counts images or video captures tagged as containing a person. One person can appear in multiple captures.
-
-The integration keeps its original technical domain, storage paths and entity identifiers so existing installations can recognize it. Some older attribute names still contain `hits` for compatibility.
+Activity summaries show when each camera last recorded something and which time of day had the most captures. They use the newest 600 captures across the account. A busy camera can shorten the history available for other cameras, even within the past 24 hours. Labels come from the camera service and may be inaccurate.
 
 ## Privacy and account access
 
