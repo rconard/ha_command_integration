@@ -127,8 +127,9 @@ def _download(url, hosts, kind):
                 expected = int(response.headers.get("Content-Length", 0))
                 if expected and len(data) != expected:
                     return None
-                if kind == "png":
-                    return bytes(data) if data.startswith(b"\x89PNG\r\n\x1a\n") else None
+                # Some vendor .png objects contain JPEGs, even with image/png headers.
+                if kind == "png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return bytes(data)
                 if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
                     return bytes(data)
     except (requests.RequestException, ValueError):

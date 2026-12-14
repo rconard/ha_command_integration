@@ -52,6 +52,17 @@ class CameraTests(unittest.TestCase):
         self.assertIsNotNone(self.media["fetch_photo"](url, frozenset()))
         self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
 
+    def test_thumbnail_content_identification(self):
+        session = self.http.Session.return_value.__enter__.return_value
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 200
+        response.headers = {"Content-Type": "image/png"}
+        jpeg = bytes.fromhex("ffd8ffe000104a4649460001ffd9")
+        for data, expected in [(jpeg, jpeg), (b"<html>", None)]:
+            response.iter_content.return_value = [data]
+            self.assertEqual(self.media["_download"](
+                "https://cdn.stealthcamcommand.com/42/example_thumb.png", frozenset(), "png"), expected)
+
     def test_photo_permissions(self):
         self.http.Session.reset_mock()
         for bad in [self.url + ".mp4?name=preview.jpg", "https://photos.example.invalid/download",
@@ -124,6 +135,15 @@ class CameraTests(unittest.TestCase):
             self.client.login()
         self.assertNotIn(response.text, str(caught.exception))
         self.assertFalse(self.client.session.post.call_args.kwargs["allow_redirects"])
+
+    def test_person_counts_use_all_sources(self):
+        camera = {"capture_feed": {"a": {"tags": ["Fox"], "created_at": None},
+                                   "b": {"tags": ["No person"], "created_at": None}},
+                  "recent_photos": [{"guid": "a"}, {"guid": "b"}]}
+        self.api["apply_tags"](camera, {"a": {"imageTags": [{"tagName": "Human"}, "Bird"]}})
+        self.assertEqual(camera["person_hits_count"], 1)
+        self.assertEqual(camera["recent_photos"][0]["tags"], ["Fox", "Human", "Bird"])
+        self.assertFalse(camera["recent_photos"][1]["is_person"])
 
     def test_capture_labels(self):
         classify = self.api["extract_species_tag"]

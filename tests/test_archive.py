@@ -153,11 +153,15 @@ class ArchiveTests(unittest.TestCase):
 
     def test_backfill_and_device_isolation(self):
         self.data["other"] = dict(id=43, name="Same", vendor_capture={}, recent_photos=[])
-        self.client.history_page.side_effect = [[capture(device=43)], [capture("2"+GUID[1:])], []]
+        self.client.history_page.side_effect = lambda offset, limit: {
+            1: [capture(device=43)], 2: [capture("2"+GUID[1:])],
+        }.get(offset, [])
         self.poll()
         self.poll()
         self.poll()
-        self.assertEqual([c.args[0] for c in self.client.history_page.call_args_list], [1, 2, 3])
+        self.poll()
+        self.poll()
+        self.assertEqual([c.args[0] for c in self.client.history_page.call_args_list], [1, 1, 2, 2, 3])
         self.assertEqual(self.cam["archive"]["captures"], 2)
         self.assertEqual(self.data["other"]["archive"]["captures"], 1)
 
@@ -191,6 +195,17 @@ class ArchiveTests(unittest.TestCase):
         self.poll()
         self.assertEqual(self.cam["archive"]["details"], 0)
         self.assertTrue(self.cam["latest_preferred_file"].endswith(".gif"))
+
+    def test_jpeg_disguised_as_png(self):
+        self.download.side_effect = lambda *args: self.frames[0]
+        self.poll()
+        self.poll()
+        doc = json.loads(Path(self.cam["latest_metadata_file"]).read_text())
+        self.assertIn("thumbnail_1.jpg", doc["files"])
+        self.assertNotIn("thumbnail_1.png", doc["expected"])
+        self.assertEqual(doc["missing"], [])
+        self.assertEqual(self.download.call_count, 6)
+        self.assertEqual(self.cam["archive"]["pending"], 0)
 
     def test_disk_guard(self):
         with patch.object(archive.shutil, "disk_usage", return_value=MagicMock(free=0)):

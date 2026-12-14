@@ -346,6 +346,14 @@ class TrailCameraPersonCapturesSensor(TrailCameraBaseEntity, SensorEntity):
         return self.camera_data.get("person_hits_count", 0)
 
 
+    @property
+    def extra_state_attributes(self):
+        return {
+            "last_24_hours": self.camera_data.get("person_hits_24h"),
+            "tag_lookup": self.camera_data.get("tag_lookup"),
+        }
+
+
 class TrailCameraPeakWindowSensor(TrailCameraBaseEntity, SensorEntity):
     """Peak movement window sensor."""
     _attr_icon = "mdi:chart-bell-curve"

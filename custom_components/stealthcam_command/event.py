@@ -10,8 +10,9 @@ from .const import DOMAIN
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([
-        CameraActivity(coordinator, pdi, camera)
+        entity(coordinator, pdi, camera)
         for pdi, camera in coordinator.data.items()
+        for entity in (CameraActivity, TagActivity)
     ])
 
 
@@ -48,6 +49,14 @@ class CameraActivity(CoordinatorEntity, EventEntity):
             return
         self._last_poll = camera
         feed = camera["capture_feed"]
+        events = self._events(camera, feed)
+        for kind, attrs in events:
+            self._trigger_event(kind, attrs)
+            self.async_write_ha_state()
+        if not events:
+            self.async_write_ha_state()
+
+    def _events(self, camera, feed):
         events = []
         for guid, item in reversed(feed.items()):
             if guid not in self._seen:
@@ -56,8 +65,39 @@ class CameraActivity(CoordinatorEntity, EventEntity):
         # Retain the current page and a page of displaced IDs across brief gaps.
         self._seen = dict.fromkeys(list(dict.fromkeys([*feed, *self._seen]))[:1200])
         events.extend(("video_saved", item) for item in camera.get("saved_videos", []))
-        for kind, attrs in events:
-            self._trigger_event(kind, attrs)
-            self.async_write_ha_state()
-        if not events:
-            self.async_write_ha_state()
+        return events
+
+
+class TagActivity(CameraActivity):
+    """One event per tagged capture or newly added labels, including delayed tags."""
+
+    _attr_event_types = ["person_tagged", "tags_added"]
+    _attr_icon = "mdi:tag-multiple-outline"
+
+    def __init__(self, coordinator, pdi, camera):
+        super().__init__(coordinator, pdi, camera)
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_{pdi}_tag_activity"
+        self._attr_name = f"{camera['name']} Tag Activity"
+        self._seen = {guid: self._labels(item) for guid, item in camera["capture_feed"].items()}
+
+    @staticmethod
+    def _labels(item):
+        labels = {s.casefold() for s in item.get("tags", [])}
+        if item.get("is_person"):
+            labels.add("person")
+        return labels
+
+    def _events(self, camera, feed):
+        events = []
+        current = {}
+        for guid, item in reversed(feed.items()):
+            seen = self._seen.get(guid, set())
+            labels = self._labels(item)
+            current[guid] = seen | labels
+            added = [s for s in item.get("tags", []) if s.casefold() not in seen]
+            if added:
+                kind = "person_tagged" if "person" in labels - seen else "tags_added"
+                events.append((kind, dict(item, added_tags=added, tag_lookup=camera["tag_lookup"])))
+        self._seen = {k: current[k] if k in current else self._seen[k]
+                      for k in list(dict.fromkeys([*feed, *self._seen]))[:1200]}
+        return events

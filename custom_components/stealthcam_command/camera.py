@@ -35,7 +35,7 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
 
     # Available in live state and templates without copying large records to history.
     _unrecorded_attributes = frozenset({
-        "vendor_device", "vendor_status", "vendor_capture", "recent_photos",
+        "vendor_device", "vendor_status", "vendor_capture", "vendor_detail", "recent_photos",
         "buck_photos", "doe_photos", "person_photos", "local_files", "metadata_file", "preferred_file",
         "image_url", "thumbnail_url", "hd_image_url", "video_url", "frame_urls",
     })
@@ -92,6 +92,11 @@ class TrailCameraLatestPhotoCamera(CoordinatorEntity, Camera):
             "cached_stills": self.camera_data.get("cached_stills"),
             "cache_expected": self.camera_data.get("cache_expected"),
             "cache_unsupported": self.camera_data.get("cache_unsupported"),
+            "available_tags": self.camera_data.get("available_tags", []),
+            "tag_counts": self.camera_data.get("tag_counts", {}),
+            "tags": self.camera_data.get("capture_feed", {}).get(
+                self.camera_data.get("latest_image_guid"), {}
+            ).get("tags", []),
             "tag_lookup": self.camera_data.get("tag_lookup"),
             "vendor_device": self.camera_data.get("vendor_device", {}),
             "vendor_status": self.camera_data.get("vendor_status", {}),
@@ -150,7 +155,7 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
 
     # Available in live state and templates without copying large records to history.
     _unrecorded_attributes = frozenset({
-        "vendor_device", "vendor_status", "vendor_capture", "recent_photos",
+        "vendor_device", "vendor_status", "vendor_capture", "vendor_detail", "recent_photos",
         "buck_photos", "doe_photos", "person_photos", "local_files", "metadata_file", "preferred_file",
         "image_url", "thumbnail_url", "hd_image_url", "video_url", "frame_urls",
     })
@@ -208,6 +213,9 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
         is_doe = p.get("is_doe", (tag == "doe"))
         is_person = p.get("is_person", (tag == "person"))
         return {
+            "archive_missing": p.get("archive_missing", []),
+            "archive_unsupported": p.get("archive_unsupported", []),
+            "vendor_detail": self.coordinator.data.get(self.pdi, {}).get("archive_details", {}).get(guid, {}),
             "vendor_capture": records[self.index] if self.index < len(records) else {},
             "vendor_tags": p.get("vendor_tags", []),
             "metadata_file": p.get("metadata_file"),
@@ -221,6 +229,8 @@ class TrailCameraCapturePhotoCamera(CoordinatorEntity, Camera):
             "created_at": p.get("created_at"),
             "time_str": p.get("time_str", "Recent"),
             "tag": tag,
+            "tags": p.get("tags", []),
+            "recognition_status": p.get("recognition_status"),
             "is_buck": is_buck,
             "is_doe": is_doe,
             "is_person": is_person,

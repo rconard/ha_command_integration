@@ -51,6 +51,74 @@ def vendor_record(value: Any) -> Any:
     return value
 
 
+PERSON_LABELS = {"person", "human", "people", "humans"}
+
+
+def tag_values(*records, cloud=()):
+    """Preserve labels from all sources, including multi-label captures."""
+    labels = {}
+
+    def add(value):
+        if isinstance(value, str) and value.strip():
+            labels.setdefault(value.strip().casefold(), value.strip())
+        elif isinstance(value, list):
+            for entry in value:
+                add(entry)
+        elif isinstance(value, dict):
+            for field in ("tagName", "name", "label", "speciesName", "tag", "species", "imageTagName"):
+                if value.get(field):
+                    add(value[field])
+                    break
+
+    add(list(cloud))
+    for record in records:
+        if not record:
+            continue
+        for key in ("imageTags", "tags", "userTags", "aiTags", "labels", "filterTags",
+                    "classifications", "objects", "objectDetection", "species", "speciesName",
+                    "speciesType", "animal", "animalType", "detectionType", "label", "tag",
+                    "userTag", "aiTag"):
+            add(record.get(key))
+        if any(record.get(key) is True for key in ("isPerson", "isHuman", "humanDetected", "isPersonDetected")):
+            add("Person")
+        for name in ("Buck", "Doe"):
+            if any(record.get(key) is True for key in ("is" + name, "isWhitetail" + name, "whitetail" + name)):
+                add(name)
+    return list(labels.values())
+
+
+def apply_tags(camera, details=None):
+    """Refresh person counts from all labels without counting a GUID twice."""
+    counts = Counter()
+    people = 0
+    day = 0
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for guid, item in camera["capture_feed"].items():
+        detail = (details or {}).get(guid, {})
+        tags = tag_values(detail, cloud=item["tags"])
+        item["tags"] = tags
+        item["is_person"] = any(label.casefold() in PERSON_LABELS for label in tags)
+        item["recognition_status"] = detail.get("recognitionStatus", item.get("recognition_status"))
+        counts.update(tags)
+        if item["is_person"]:
+            people += 1
+            try:
+                when = datetime.datetime.fromisoformat(item["created_at"])
+                when = when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)
+                day += int(0 <= (now - when).total_seconds() <= 86400)
+            except (ValueError, TypeError):
+                pass
+    for photo in camera["recent_photos"]:
+        item = camera["capture_feed"].get(photo["guid"])
+        if item:
+            for field in ("tags", "is_person", "recognition_status"):
+                photo[field] = item[field]
+    camera["person_photos"] = [p for p in camera["recent_photos"] if p.get("is_person")]
+    camera["person_hits_count"] = camera["raw_person_photos_count"] = people
+    camera["person_hits_24h"] = day
+    camera["tag_counts"] = dict(counts)
+
+
 def _capture_label(text: str) -> str:
     """Preserve generic deer and fawn labels without inferring sex."""
     words = set(re.findall(r"[a-z]+", text.lower()))
@@ -63,76 +131,16 @@ def _capture_label(text: str) -> str:
 
 
 def extract_species_tag(c: Dict[str, Any], active_tags: Dict[str, Any]) -> str:
-    """Normalize capture tags without claiming independent verification."""
+    """Compatibility label. The tags list is authoritative for multi-label events."""
     guid = c.get("imageGuid") or c.get("guid")
-    # Preserve the original single-tag selection for existing dashboard templates.
-    raw_tag = active_tags.get(guid)
-    if isinstance(raw_tag, list):
-        raw_tag = raw_tag[-1] if raw_tag else None
-    if isinstance(raw_tag, str) and raw_tag.strip():
-        return _capture_label(raw_tag) or raw_tag.lower().strip()
-
-    # Direct booleans
-    if c.get("isBuck") or c.get("isWhitetailBuck") or c.get("whitetailBuck"):
-        return "buck"
-    if c.get("isDoe") or c.get("isWhitetailDoe") or c.get("whitetailDoe"):
-        return "doe"
-    if c.get("isPerson") or c.get("isHuman") or c.get("humanDetected") or c.get("isPersonDetected"):
-        return "person"
-
-    # String fields (e.g. "Whitetail Doe", "Whitetail Buck", "Human", "Doe", "Buck")
-    string_candidates = [
-        c.get("species"),
-        c.get("speciesName"),
-        c.get("speciesType"),
-        c.get("animal"),
-        c.get("animalType"),
-        c.get("detectionType"),
-        c.get("label"),
-        c.get("tag"),
-        c.get("userTag"),
-        c.get("aiTag"),
-    ]
-    for cand in string_candidates:
-        if isinstance(cand, str) and cand:
-            label = _capture_label(cand)
-            if label:
-                return label
-
-    # List or collection fields (tags, userTags, aiTags, labels, filterTags, imageTags)
-    list_candidates = [
-        c.get("tags"),
-        c.get("userTags"),
-        c.get("aiTags"),
-        c.get("labels"),
-        c.get("filterTags"),
-        c.get("imageTags"),
-        c.get("classifications"),
-        c.get("objects"),
-        c.get("objectDetection"),
-    ]
-    for lst in list_candidates:
-        if isinstance(lst, list):
-            for item in lst:
-                text = ""
-                if isinstance(item, str):
-                    text = item.lower()
-                elif isinstance(item, dict):
-                    text = (
-                        item.get("name")
-                        or item.get("tagName")
-                        or item.get("speciesName")
-                        or item.get("label")
-                        or item.get("tag")
-                        or item.get("species")
-                        or ""
-                    )
-                    if not isinstance(text, str):
-                        continue
-                label = _capture_label(text)
-                if label:
-                    return label
-
+    raw = active_tags.get(guid)
+    if isinstance(raw, list):
+        raw = raw[-1] if raw else None
+    if isinstance(raw, str) and raw.strip():
+        return _capture_label(raw) or raw.strip().lower()
+    for value in tag_values(c):
+        if label := _capture_label(value):
+            return label
     return ""
 
 
@@ -370,6 +378,7 @@ class TrailCameraClient:
         """Collect every matching cloud tag in service order, keyed by image GUID."""
         self.ensure_auth()
         self.tag_lookup = "unavailable"
+        self.available_tags = []
         tag_map: Dict[str, List[str]] = {}
         try:
             url = f"{self.base_url}/api/v1/file-manager/tags"
@@ -398,6 +407,7 @@ class TrailCameraClient:
 
             with ThreadPoolExecutor(max_workers=8) as executor:
                 names = dict.fromkeys(t for t in tags if isinstance(t, str) and t.strip())
+                self.available_tags = list(names)
                 results = executor.map(_fetch_single_tag, names)
                 self.tag_lookup = "ok" if len(names) == len(tags) else "partial"
                 for tag_name, images in results:
@@ -464,10 +474,8 @@ class TrailCameraClient:
             total_hits = len(dev_captures)
             buck_hits_count = 0
             doe_hits_count = 0
-            person_hits_count = 0
             raw_buck_photos_count = 0
             raw_doe_photos_count = 0
-            raw_person_photos_count = 0
             video_captures_count = 0
             video_24h_count = 0
             morning_hits = 0
@@ -478,7 +486,6 @@ class TrailCameraClient:
             captures_24h_count = 0
             buck_hits_24h = 0
             doe_hits_24h = 0
-            person_hits_24h = 0
             morning_24h = 0
             evening_24h = 0
             midday_24h = 0
@@ -488,13 +495,17 @@ class TrailCameraClient:
             if dev_captures:
                 latest_capture_time = dev_captures[0].get("createdDateTime") or dev_captures[0].get("uploadedTime") or latest_capture_time
 
+            latest_guid = latest_img.get("imageGuid") or latest_img.get("guid")
             capture_feed = {}
             prev_tag: Optional[str] = None
             for c in dev_captures:
                 v_info = extract_video_info(c)
                 guid = c.get("imageGuid") or c.get("guid")
                 if isinstance(guid, str) and guid:
+                    latest = latest_img if guid == latest_guid else {}
                     capture_feed[guid] = {
+                        "tags": tag_values(c, latest, cloud=cloud_tags.get(guid, [])),
+                        "recognition_status": latest.get("recognitionStatus", c.get("recognitionStatus")),
                         "guid": guid,
                         "created_at": c.get("createdDateTime") or c.get("uploadedTime"),
                         "is_video": v_info["is_video"],
@@ -505,7 +516,6 @@ class TrailCameraClient:
                 tag = extract_species_tag(c, active_tags)
                 is_buck = (tag == "buck")
                 is_doe = (tag == "doe")
-                is_person = (tag == "person")
                 is_new_consecutive_run = (tag != prev_tag)
                 prev_tag = tag
 
@@ -517,9 +527,6 @@ class TrailCameraClient:
                     raw_doe_photos_count += 1
                     if is_new_consecutive_run:
                         doe_hits_count += 1
-                elif is_person:
-                    raw_person_photos_count += 1
-                    person_hits_count += 1
 
                 cdt = c.get("createdDateTime") or c.get("uploadedTime")
                 dt_obj = None
@@ -570,8 +577,6 @@ class TrailCameraClient:
                         buck_hits_24h += 1
                     elif is_doe and is_new_consecutive_run:
                         doe_hits_24h += 1
-                    elif is_person:
-                        person_hits_24h += 1
 
             peak_window = "Variable"
             if total_hits > 0:
@@ -600,7 +605,6 @@ class TrailCameraClient:
             recent_photos = []
             buck_photos = []
             doe_photos = []
-            person_photos = []
             for c in dev_captures[:36]:
                 img_urls = c.get("imageUrls") or []
                 thumb_urls = c.get("thumbnailUrls") or []
@@ -609,7 +613,6 @@ class TrailCameraClient:
                 tag = extract_species_tag(c, active_tags)
                 is_buck = (tag == "buck")
                 is_doe = (tag == "doe")
-                is_person = (tag == "person")
                 buck_score = extract_buck_score(c)
                 is_hd, hd_url = extract_hd_info(c)
                 v_info = extract_video_info(c)
@@ -636,7 +639,6 @@ class TrailCameraClient:
                     "tag": tag,
                     "is_buck": is_buck,
                     "is_doe": is_doe,
-                    "is_person": is_person,
                     "buck_score": buck_score,
                     "is_hd": is_hd,
                     "hd_image_url": hd_url,
@@ -654,8 +656,6 @@ class TrailCameraClient:
                     buck_photos.append(p_data)
                 elif is_doe:
                     doe_photos.append(p_data)
-                elif is_person:
-                    person_photos.append(p_data)
 
             rotate_angle = dev.get("rotateAngle")
             heading_cardinal = degrees_to_cardinal(rotate_angle) if rotate_angle is not None else "N/A"
@@ -664,9 +664,9 @@ class TrailCameraClient:
             latest_buck_score = extract_buck_score(latest_img)
             standard_url = latest_img.get("imageUrl") or next(iter(latest_v_info["frame_urls"]), None)
 
-            latest_guid = latest_img.get("imageGuid") or latest_img.get("guid")
             result[pdi] = {
                 "capture_feed": capture_feed,
+                "available_tags": self.available_tags,
                 "tag_lookup": self.tag_lookup,
                 "vendor_device": vendor_record(dev),
                 "vendor_status": vendor_record(status),
@@ -720,12 +720,10 @@ class TrailCameraClient:
                 "total_analyzed_captures": total_hits,
                 "buck_hits_count": buck_hits_count,
                 "doe_hits_count": doe_hits_count,
-                "person_hits_count": person_hits_count,
                 "video_captures_count": video_captures_count,
                 "video_24h_count": video_24h_count,
                 "raw_buck_photos_count": raw_buck_photos_count,
                 "raw_doe_photos_count": raw_doe_photos_count,
-                "raw_person_photos_count": raw_person_photos_count,
                 "morning_hits": morning_hits,
                 "evening_hits": evening_hits,
                 "night_hits": night_hits,
@@ -734,7 +732,6 @@ class TrailCameraClient:
                 "captures_24h_count": captures_24h_count,
                 "buck_hits_24h": buck_hits_24h,
                 "doe_hits_24h": doe_hits_24h,
-                "person_hits_24h": person_hits_24h,
                 "morning_24h": morning_24h,
                 "evening_24h": evening_24h,
                 "night_24h": night_24h,
@@ -743,6 +740,6 @@ class TrailCameraClient:
                 "recent_photos": recent_photos,
                 "buck_photos": buck_photos,
                 "doe_photos": doe_photos,
-                "person_photos": person_photos,
             }
+            apply_tags(result[pdi])
         return result

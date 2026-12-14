@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 import requests
 
-from .camera_api.client import vendor_record
+from .camera_api.client import apply_tags, vendor_record
 from .media import MEDIA_HOST, S3_HOST, _bucket_path, _download, MAX_PHOTO_BYTES
 from .videos import APP, PAGE, _identity, _timestamp, _video, sync_videos
 
@@ -140,6 +140,7 @@ def _assets(key, records):
     device, guid = key
     files = {}
     unsupported = set()
+    supported = set()
     video = any(_video(r) for r in records)
     seen = set()
     for record in records:
@@ -167,6 +168,7 @@ def _assets(key, records):
                 if not valid or not match:
                     unsupported.add(field)
                     continue
+                supported.add(field)
                 seen.add(parts.path)
                 suffix = match[1]
                 number = int(suffix) if suffix and suffix.isdigit() else None
@@ -178,7 +180,17 @@ def _assets(key, records):
                 if filename in files:
                     filename = f"{name}_{hashlib.sha256(parts.path.encode()).hexdigest()[:10]}.{ext}"
                 files[filename] = url
-    return files, sorted(unsupported)
+    # The detail response may also supply a viewer route for the same field.
+    # Never fetch that route. Count the field as covered by its static objects.
+    return files, sorted(unsupported - supported)
+
+
+def _actual_name(folder, name):
+    if name.endswith(".png"):
+        jpg = Path(name).with_suffix(".jpg").name
+        if _existing(folder / jpg):
+            return jpg
+    return name
 
 
 def _store_image(root, folder, filename, url, legacy_key):
@@ -194,6 +206,8 @@ def _store_image(root, folder, filename, url, legacy_key):
         data = _download(url, frozenset(), path.suffix[1:])
     if not data:
         return False
+    if path.suffix == ".png" and data.startswith(b"\xff\xd8\xff"):
+        path = path.with_suffix(".jpg")
     _write(path, data)
     return True
 
@@ -266,6 +280,13 @@ class Archive:
             "SELECT offset,resume FROM progress WHERE id=1").fetchone() or (0, 0)
         first = self.client.capture_page
         # Probe past even a short first page. Some accounts have a lower page cap.
+        if not self.db.execute("PRAGMA user_version").fetchone()[0]:
+            # Revisit the initial queue when upgrading from the PNG-only reader.
+            self.db.execute("UPDATE captures SET attempted=0 WHERE pending=1")
+            self.db.execute("ALTER TABLE captures ADD COLUMN unsupported INTEGER DEFAULT 0")
+            self.db.execute("ALTER TABLE captures ADD COLUMN missing INTEGER DEFAULT 0")
+            self.db.execute("PRAGMA user_version=1")
+            offset, resume = 0, 0
         if first and time.time() >= resume:
             offset = max(1, len(first)) if not offset else offset
             page = self.client.history_page(offset, PAGE)
@@ -273,7 +294,16 @@ class Archive:
                 self.older = page
                 if page and _identity(page[0]) != _identity(first[0]):
                     self.history_status = "scanning"
-                    offset += len(page)
+                    # Keep this page's signed URLs available until each new item
+                    # has had a transfer attempt. Never serialize signed URLs.
+                    unseen = any(
+                        not self.db.execute(
+                            "SELECT 1 FROM captures WHERE device=? AND guid=? AND attempted>0", key
+                        ).fetchone()
+                        for row in page if (key := _identity(row)) and key[0] in self.devices
+                    )
+                    if not unseen:
+                        offset += len(page)
                     resume = 0
                 else:
                     offset, resume = 0, time.time() + 86400
@@ -302,13 +332,19 @@ class Archive:
                 doc["observed_status"] = _clean(vendor_record(camera["vendor_status"]))
             doc.setdefault("camera_name", camera["name"])
             doc["device_id"], doc["guid"] = key
+            processing = str(doc.get("detail", {}).get("recognitionStatus", "")).lower()
+            if processing in ("pending", "processing", "queued", "requested", "inprogress"):
+                doc["refresh_detail"] = True
             if doc != before or not doc.get("files") or any(
                 not _existing(folder / path.name) for path in map(Path, doc.get("files", []))
             ):
                 if before and doc != before:
                     doc["refresh_detail"] = True
                 _save_json(folder / "metadata.json", doc)
-                self.db.execute("UPDATE captures SET pending=1 WHERE device=? AND guid=?", key)
+                self.db.execute(
+                    "UPDATE captures SET pending=1,attempted=CASE WHEN ? THEN 0 ELSE attempted END "
+                    "WHERE device=? AND guid=?", (doc != before, *key)
+                )
         self.db.commit()
 
     def process(self, key, deadline):
@@ -330,12 +366,13 @@ class Archive:
         for name, url in assets.items():
             if time.monotonic() >= deadline:
                 break
-            if not _existing(folder / name):
+            if not _existing(folder / _actual_name(folder, name)):
                 transfers.append(self.workers.submit(
                     _store_image, self.root, folder, name, url, legacy_key
                 ))
         for transfer in transfers:
             transfer.result()
+        expected = {_actual_name(folder, name) for name in expected}
         if all(f"frame_{i}.jpg" in expected for i in (1, 2, 3)):
             expected.add("preview.gif")
             if time.monotonic() < deadline:
@@ -352,11 +389,13 @@ class Archive:
             doc["detail_status"] = "saved"
         _save_json(folder / "metadata.json", doc)
         images = sum(p.suffix in (".jpg", ".png") for p in files)
-        pending = bool(doc["missing"] or doc.get("refresh_detail") or unsupported or not images or not doc.get("detail"))
-        self.db.execute("""UPDATE captures SET pending=?,attempted=?,images=?,gifs=?,clips=?,details=?
-                           WHERE device=? AND guid=?""",
+        # Unsupported routes stay visible. Do not poll paid or unknown endpoints.
+        pending = bool(doc["missing"] or doc.get("refresh_detail") or not images or not doc.get("detail"))
+        self.db.execute("""UPDATE captures SET pending=?,attempted=?,images=?,gifs=?,clips=?,details=?,
+                           unsupported=?,missing=? WHERE device=? AND guid=?""",
                         (pending, time.time(), images, "preview.gif" in doc["files"],
-                         "video.mp4" in doc["files"], bool(doc.get("detail")), *key))
+                         "video.mp4" in doc["files"], bool(doc.get("detail")),
+                         bool(unsupported), len(doc["missing"]), *key))
         self.db.commit()
 
     def run(self, deadline):
@@ -366,25 +405,42 @@ class Archive:
                                 (str(camera["id"]), clip["guid"]))
         self.db.commit()
         # New observations first, then round-robin retries, including after restart.
-        rows = self.db.execute("""SELECT device,guid FROM captures WHERE pending=1
-                                  ORDER BY attempted, rowid LIMIT 60""").fetchall()
-        for key in rows:
+        # Prioritize new captures even while a large historical import is running.
+        queued = self.db.execute("""SELECT device,guid FROM captures WHERE pending=1
+                                    ORDER BY attempted, rowid LIMIT 1200""").fetchall()
+        waiting = set(queued)
+        current = [key for row in self.client.capture_page
+                   if (key := _identity(row)) and key in waiting and key in self.paths]
+        jobs = 0
+        for key in dict.fromkeys([*current[:10], *queued]):
             if time.monotonic() >= deadline:
                 break
             if key[0] in self.devices:
                 self.process(key, deadline)
+                jobs += 1
+                if jobs >= 60:
+                    break
 
     def publish(self):
         for device, (_, camera) in self.devices.items():
             counts = self.db.execute("""SELECT count(*),sum(pending),sum(images),sum(gifs),
-                                        sum(clips),sum(details) FROM captures WHERE device=?""",
+                                        sum(clips),sum(details),sum(unsupported),sum(missing) FROM captures WHERE device=?""",
                                      (device,)).fetchone()
-            camera["archive"] = dict(zip(("captures", "pending", "images", "gifs", "videos", "details"),
+            camera["archive"] = dict(zip(("captures", "pending", "images", "gifs", "videos", "details",
+                                          "unsupported_records", "missing_files"),
                                          (n or 0 for n in counts)))
             camera["archive"]["history"] = self.history_status
-            camera["cache_status"] = "partial" if counts[1] else ("ready" if counts[0] else "empty")
+            camera["cache_status"] = "partial" if counts[1] or counts[6] else ("ready" if counts[0] else "empty")
             camera["cached_stills"] = 0
             camera["cache_expected"] = camera["cache_unsupported"] = 0
+            camera["archive_details"] = {}
+            feed_details = {}
+            for guid in camera.get("capture_feed", {}):
+                path = self.paths.get((device, guid.lower()))
+                if path:
+                    feed_details[guid] = _read(path).get("detail", {})
+            if camera.get("capture_feed"):
+                apply_tags(camera, feed_details)
             for record in [*camera["recent_photos"], camera]:
                 latest = record is camera
                 guid = record.get("latest_image_guid" if latest else "guid")
@@ -399,6 +455,9 @@ class Archive:
                 record[prefix + "preferred_file"] = next((f for f in files if f.endswith((".gif", ".jpg", ".png"))), None)
                 if not latest:
                     doc = _read(folder)
+                    record["archive_missing"] = doc.get("missing", [])
+                    record["archive_unsupported"] = doc.get("unsupported_fields", [])
+                    camera["archive_details"][guid] = doc.get("detail", {})
                     camera["cached_stills"] += sum(f.endswith((".jpg", ".png")) for f in files)
                     camera["cache_expected"] += sum(f.endswith((".jpg", ".png")) for f in doc.get("expected", []))
                     camera["cache_unsupported"] += bool(doc.get("unsupported_fields"))

@@ -65,6 +65,19 @@ class EntityTests(unittest.TestCase):
         entity._handle_coordinator_update()
         self.assertFalse(entity.available)
 
+    def test_tag_activity_handles_delayed_person_without_replaying(self):
+        self.camera["capture_feed"] = {"old": {"tags": ["Fox"]}}
+        entity = platform("event").TagActivity(self.coord, "p", self.camera)
+        entity._handle_coordinator_update()
+        entity._trigger_event.assert_not_called()
+        for tags in (["Fox", "Human"], [], ["human", "Fox"], ["Human", "Fox", "Bird"]):
+            feed = {"old": {"guid": "old", "tags": tags, "is_person": bool(tags)}}
+            self.coord.data["p"] = dict(self.camera, capture_feed=feed)
+            entity._handle_coordinator_update()
+        self.assertEqual([(c.args[0], c.args[1]["added_tags"])
+                          for c in entity._trigger_event.call_args_list],
+                         [("person_tagged", ["Human"]), ("tags_added", ["Bird"])])
+
     def test_timestamp_units_and_missing_values(self):
         sensors = platform("sensor")
         check = sensors.TrailCameraLastCheckinSensor(self.coord, "Test", "p")
